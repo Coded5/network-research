@@ -207,6 +207,30 @@ function draw() {
             ctx.fillText(node.id, x + 10, y - 8);
         }
     }
+    if (run) {
+        const latest = new Map();
+        for (const row of rows) {
+            if (row.metric === "interference_power" && row.time_ns && row.t <= clock)
+                latest.set(row.entity_id, row);
+        }
+        for (const ue of scenario.ues) {
+            const sample = latest.get(ue.id);
+            if (!sample) continue;
+            const power = Number(sample.value);
+            if (!Number.isFinite(power) || power < 0) continue;
+            const [x, y] = xy(position(ue, clock));
+            if (power > 0) {
+                ctx.strokeStyle = "#f08b9d";
+                ctx.beginPath();
+                ctx.arc(x, y, 12, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+            ctx.fillStyle = "#f08b9d";
+            const label = power === 0 ? "I = 0 W/RB" : `I = ${power.toExponential(2)} W/RB`;
+            ctx.fillText(label, x + 10, y + 16);
+        }
+    }
+    by("interference-map-note").hidden = !run;
     if (run) drawChart();
 }
 function pointer(event) {
@@ -320,6 +344,14 @@ async function readSeed() {
         const sent = total("packets_sent"), received = total("packets_received");
         const ratio = sent && received !== null ? (received / sent * 100).toFixed(1) + "%" : "Unavailable";
         element("p", `Sent ${sent ?? "unavailable"} · Received ${received ?? "unavailable"} · Delivery ${ratio}`, by("summary"));
+        const interference = rows.filter(row => row.metric === "interference_power");
+        if (interference.length) {
+            const active = interference.filter(row => Number(row.value) > 0);
+            const peak = interference.reduce((value, row) => Math.max(value, Number(row.value)), 0);
+            element("p", `Interference measured in ${active.length} of ${interference.length} reception samples. Peak mean power per allocated RB: ${peak.toExponential(3)} W/RB.`, by("summary"));
+        } else {
+            element("p", "Interference power was not recorded in this run. Enable interference_power under Recorded metrics for a new run.", by("summary"));
+        }
         const missing = run.result?.attempts.find(a => String(a.seed) === seed)?.unavailable_metrics || [];
         if (missing.length) element("p", "Unavailable · " + missing.join(", "), by("summary"));
     }

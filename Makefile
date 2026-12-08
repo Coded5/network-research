@@ -3,9 +3,9 @@ VENV := .venv
 PY := $(VENV)/bin/python
 SCENARIO ?= scenarios/reference.json
 
-.PHONY: cpp python propagation build test test-local benchmark wheel
+.PHONY: cpp python propagation build gui test test-local benchmark wheel
 cpp:
-	bash scripts/native-build.sh
+	NETWORK_SIM_PYTHON="$(PYTHON)" bash scripts/native-build.sh
 
 python:
 	$(PYTHON) -m venv $(VENV)
@@ -16,6 +16,9 @@ propagation: python
 	$(PY) -m pip install '.[propagation]'
 
 build: cpp python
+
+gui:
+	$(PY) -m netsim.cli gui
 
 test-local:
 	cmake -S . -B build/local-tests

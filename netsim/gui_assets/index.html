@@ -13,6 +13,7 @@
 <section class="stage" aria-label="Network map">
 <div class="bar"><h2 id="map-title">Scenario map</h2><span>■ gNB &nbsp; ● UE &nbsp; ┄ Planned route</span></div>
 <canvas id="map" aria-label="XY topology preview. Use the inspector to edit positions with the keyboard."></canvas>
+<p id="interference-map-note" hidden>Pink rings mark positive interference in each UE’s latest recorded reception sample at or before replay time. Labels show total interference power per RB. Select interference_power in Series to inspect its sample times.</p>
 <div id="playback" hidden><button id="play">Play</button><label>Simulation time <input id="time" type="range" min="0" value="0"></label><output id="clock"></output><label>Speed <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>×</label></div>
 </section>
 <aside>

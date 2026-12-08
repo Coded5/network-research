@@ -7,8 +7,11 @@ from pathlib import Path
 
 roots = {name: Path(os.environ[name + "_ROOT"]) for name in ("OMNETPP", "INET", "SIMU5G")}
 omnet, inet, simu = roots.values()
+darwin = platform.system() == "Darwin"
+suffix = ".dylib" if darwin else ".so"
+library_path_env = "DYLD_LIBRARY_PATH" if darwin else "LD_LIBRARY_PATH"
 files = [omnet / "bin/opp_run", omnet / "bin/opp_scavetool",
-         inet / "src/libINET.so", simu / "src/libsimu5g.so"]
+         inet / f"src/libINET{suffix}", simu / f"src/libsimu5g{suffix}"]
 hashes = {}
 for file in files:
     with file.open("rb") as stream:
@@ -18,7 +21,8 @@ manifest = {
     "scavetool": str(files[1]),
     "ned_paths": [str(root / "src") for root in (inet, simu)],
     "libraries": [str(file) for file in files[2:]],
-    "library_paths": os.environ["LD_LIBRARY_PATH"].split(os.pathsep),
+    "library_paths": [str(omnet / "lib"), str(inet / "src"), str(simu / "src")],
+    "library_path_env": library_path_env,
     "revisions": {name: subprocess.check_output(
         ["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
         for name, root in roots.items()},

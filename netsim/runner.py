@@ -174,7 +174,7 @@ class Runner:
             elif interference["model"] == "rician":
                 env["NETWORK_SIM_RICIAN_K_DB"] = str(interference["k_db"])
             observe = INTERFERENCE_METRICS.keys() & set(scenario["metrics"])
-            env["LD_LIBRARY_PATH"] = os.pathsep.join(build["library_paths"])
+            env[build.get("library_path_env", "LD_LIBRARY_PATH")] = os.pathsep.join(build["library_paths"])
             ned_paths = os.pathsep.join([str(path / "inputs"), *build["ned_paths"]])
             lib_args = [arg for library in build["libraries"] for arg in ("-l", library)]
             for seed in scenario["seeds"]:
