@@ -62,3 +62,36 @@ python -m netsim.cli run scenarios/corridor-crossing.json
 One UE walks from the west cell to the east cell at 5 m/s while a stationary
 UE in each cell carries downlink traffic. In replay, select the moving UE's
 packet delay or serving SINR series and watch the association line change cells.
+
+## Downlink interference models
+
+Select **Downlink interference** in the GUI, or set the top-level
+`interference` object in scenario JSON. Omit it to use the native model.
+
+| `model` | Calculation | Optional parameter |
+|---|---|---|
+| `native` | Simu5G built-in interference | |
+| `constant` | Fixed interference in watts per resource block | `constant_w`, defaults to `7.421385111344156e-15` W/RB |
+| `aggregate` | An active neighbor contributes on every target RB in the slot | |
+| `overlap` | A neighbor contributes where its previous-slot allocation overlaps the target RB | |
+| `rayleigh` | Resource overlap with normalized Rayleigh fading | |
+| `rician` | Resource overlap with normalized Rician fading | `k_db`, defaults to `6.0` dB |
+
+Rebuild with `make cpp` to install the interference hook into the pinned
+Simu5G 1.3.0 checkout. Run the example from the project root:
+
+```sh
+python -m netsim.cli run scenarios/interference-pilot.json
+```
+
+The selection applies to downlink data decoding for all UEs in the scenario.
+Simu5G handles channel-quality feedback and uplink with its native interference
+calculation. Explicit neighbor models use the configured propagation provider,
+with a slot-wide gain per link in the fading variants. Fading uses paired draws
+across variants for the same seed, link and 1 ms slot.
+
+Request `interference_power` and `data_sinr` to export a row per reception
+calculation in `metrics.csv`. Interference power is the arithmetic mean in
+W/RB over the allocated RBs. Data SINR averages linear ratios over those RBs
+before conversion to dB. Each seed's raw `interference.csv` also contains the
+allocated RB count for weighting across samples.

@@ -1,6 +1,6 @@
 const by = id => document.getElementById(id);
 const map = by("map"), chart = by("chart");
-let draft, metricNames, selected, frame, drag, run, rows = [], clock = 0;
+let draft, metricNames, interferenceModels, interferenceDefaults, selected, frame, drag, run, rows = [], clock = 0;
 let playing = false, last = 0, generation = 0;
 
 async function api(path, body) {
@@ -118,6 +118,20 @@ function renderEditor() {
         field(channel, "Gain CSV path", draft.channel, "csv");
         field(channel, "Manifest path", draft.channel, "manifest");
         field(channel, "No-path floor (dB)", draft.channel, "no_path_floor_db");
+    }
+    const interference = section(root, "Downlink interference");
+    field(interference, "Model", draft.interference, "model", interferenceModels, () => {
+        const model = draft.interference.model;
+        draft.interference = {model};
+        if (model === "constant") draft.interference.constant_w = interferenceDefaults.constant_w;
+        if (model === "rician") draft.interference.k_db = interferenceDefaults.k_db;
+        renderEditor();
+    });
+    if (draft.interference.model === "constant") {
+        field(interference, "Fixed power (W per RB)", draft.interference, "constant_w");
+    }
+    if (draft.interference.model === "rician") {
+        field(interference, "Rician K-factor (dB)", draft.interference, "k_db");
     }
     const metrics = section(root, "Recorded metrics");
     for (const key of metricNames) {
@@ -345,6 +359,8 @@ function report(error) { by("notice").textContent = error.message; }
 async function start() {
     const reference = await api("/api/reference");
     draft = reference.scenario;
+    interferenceModels = reference.interference_models;
+    interferenceDefaults = reference.interference_defaults;
     metricNames = reference.metrics;
     renderEditor(); draw();
     await refreshHistory();
@@ -387,6 +403,9 @@ by("file").onchange = async () => {
                 stop_ns: data.duration_ns, ...data.traffic}};
         draft.ues = draft.ues.map(ue => ({velocity_mps: [0, 0, 0], ...ue}));
         if (draft.channel.type === "trace") draft.channel = {no_path_floor_db: -300, ...draft.channel};
+        const parameters = {constant: "constant_w", rician: "k_db"};
+        const key = parameters[draft.interference.model];
+        if (key && draft.interference[key] == null) draft.interference[key] = interferenceDefaults[key];
         renderEditor(); draw();
     } catch (error) { report(error); }
     finally { by("file").value = ""; }
