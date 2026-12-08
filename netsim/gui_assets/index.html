@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Network Simulation</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header><h1>Network Simulation</h1><button id="build">Scenario builder</button><select id="history" aria-label="Run history"><option value="">Run history</option></select></header>
+<main>
+<section class="stage" aria-label="Network map">
+<div class="bar"><h2 id="map-title">Scenario map</h2><span>■ gNB &nbsp; ● UE &nbsp; ┄ Planned route</span></div>
+<canvas id="map" aria-label="XY topology preview. Use the inspector to edit positions with the keyboard."></canvas>
+<div id="playback" hidden><button id="play">Play</button><label>Simulation time <input id="time" type="range" min="0" value="0"></label><output id="clock"></output><label>Speed <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>×</label></div>
+</section>
+<aside>
+<section id="editor">
+<h2>Inspector</h2>
+<div class="actions"><button id="add-cell">Add gNB</button><button id="add-ue">Add UE</button></div>
+<div id="fields"></div>
+<div class="actions"><button id="import">Import JSON</button><input type="file" id="file" accept=".json,application/json" hidden><button id="export">Export JSON</button><button id="validate">Validate</button><button id="run" class="primary">Run simulation</button></div>
+</section>
+<section id="review" hidden>
+<h2>Run results</h2>
+<p id="state" role="status"></p>
+<label>Seed <select id="seed"></select></label>
+<div class="actions"><button id="cancel" hidden>Cancel run</button><button id="show-log">Load simulation log</button></div>
+<div id="summary"></div>
+<label>Series <select id="series"></select></label>
+<canvas id="chart" aria-label="Metric samples over simulation time"></canvas>
+<output id="sample"></output>
+<pre id="log" hidden></pre>
+</section>
+<p id="notice" role="status"></p>
+</aside>
+</main>
+</body>
+</html>

@@ -1,0 +1,23 @@
+<scene version="3.0.0">
+    <bsdf type="itu-radio-material" id="concrete">
+        <string name="type" value="concrete"/>
+        <float name="thickness" value="0.15"/>
+    </bsdf>
+    <shape type="rectangle" id="partition">
+        <transform name="to_world">
+            <scale x="6" y="2.5" z="1"/>
+            <rotate x="1" angle="90"/>
+            <rotate z="1" angle="90"/>
+            <translate x="50" y="35" z="2.5"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+    <shape type="rectangle" id="corridor-wall">
+        <transform name="to_world">
+            <scale x="40" y="2.5" z="1"/>
+            <rotate x="1" angle="90"/>
+            <translate x="50" y="20" z="2.5"/>
+        </transform>
+        <ref id="concrete" name="bsdf"/>
+    </shape>
+</scene>

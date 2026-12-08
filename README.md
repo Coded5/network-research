@@ -1,0 +1,64 @@
+# Network simulation
+
+The batch runner compiles schema-v1 JSON into an OMNeT++ configuration. The reference experiment contains two gNBs, one moving UE, and a UDP downlink flow. Fixed association is the default. Set `"association": "handover"` to select the two-cell X2 template.
+
+## Build and run
+
+Use Linux with GCC 15 and Python 3.11 or newer. The first `make cpp` or `make build` downloads the pinned Git tags into `build/deps/` and later builds reuse those checkouts. Set `OMNETPP_ROOT`, `INET_ROOT`, or `SIMU5G_ROOT` to use an existing writable checkout at `omnetpp-6.1.0`, `v4.5.4`, or `v1.3.0` respectively. Install OMNeT++'s system prerequisites before building. The build initializes headless OMNeT++ defaults and applies a Flex buffer-type compatibility fix to the pinned OMNeT++ source. It runs the upstream standalone downlink example before installing the maintained attenuation hook into the Simu5G checkout and rebuilding it. The generated manifest points to the compiled release dependencies. Use build checkouts dedicated to this project. [Simu5G release notes](https://github.com/Unipisa/Simu5G/blob/v1.3.0/WHATSNEW.md)
+
+```sh
+make build
+.venv/bin/network-sim validate scenarios/reference.json
+.venv/bin/network-sim run scenarios/reference.json
+make test
+make benchmark
+make wheel
+```
+
+Run `make test-local` without simulator dependencies. The runner itself uses the Python standard library. Set `SCENARIO` to pick another benchmark input. `make propagation` installs the optional Sionna RT package.
+
+The `run` command prints the run ID to standard error before waiting for completion. A second process can query `status` or request `cancel` using that ID. Use `results` for the terminal manifest or `retry` to copy the original inputs into a new run. A Python caller can use `Runner` as a context manager and call `validate`, `submit`, `status`, `cancel`, and `results` directly. It keeps its worker pool alive until the context exits.
+
+Each run retains its resolved scenario, copied inputs and hashes, generated INI, native output, logs, and normalized CSV. Each seed is a distinct simulator process with the seed mapped to OMNeT++ `seed-set`. CSV timestamps are in simulation nanoseconds. Scalar packet counts span the run, and vector rows record sample time. Missing requested metrics appear in the manifest. Benchmarks fail when a required metric is absent and compare canonical metric rows across repeat runs.
+
+## Offline gain traces
+
+```sh
+.venv/bin/network-sim trace scenarios/reference.json runs/friis
+make propagation
+.venv/bin/network-sim trace scenarios/reference.json runs/corridor \
+    --scene scenarios/corridor.xml --reflection --transmission
+```
+
+To replay, add a `channel` object with `type` set to `trace` and `csv` and `manifest` pointing to the generated `gain.csv` and `manifest.json`. CLI paths are relative to the scenario JSON. The trace manifest binds its carrier and exact resolved route. Each link starts at zero and includes a final sample exactly at the simulation horizon. The runner rejects missing rows and inserts the configured floor for explicit `no_path` samples. The built-in Friis provider produces a deterministic fixture. Sionna averages linear CFR power across 128 uniformly spaced frequency bins with one isotropic element per endpoint. The corridor uses identity coordinates, one 0.15 m concrete partition, and one wall. The ITU material implementation supplies frequency-dependent electrical properties. [Sionna RT 2.0.1 path solver](https://github.com/NVlabs/sionna-rt/blob/v2.0.1/src/sionna/rt/path_solvers/path_solver.py)
+
+The native prototype uses sample-and-hold and reciprocal downlink gain for uplink. It patches desired-link SINR, RSRP, downlink interference, and both current and previous TTI uplink interference in the pinned LTE realistic channel base. Its input is process-local and read once. It preserves the simulator's transmit-power scope and linear interference calculation. Radio observations record pre-fading received power with the call site in raw CSV. The received-power metric is distinct from the simulator's serving-link SINR. [Simu5G v1.3.0 channel implementation](https://github.com/Unipisa/Simu5G/blob/v1.3.0/src/stack/phy/ChannelModel/LteRealisticChannelModel.cc)
+
+## Verification status
+
+Local tests cover the runner lifecycle with simulated subprocesses, stable IDs and timestamps, run retry, cancellation, trace completeness and reciprocity, and native sample lookup at exact boundaries. The pinned native build passed the upstream downlink example and the two-cell benchmark smoke test. Both built-in and Friis trace-backed runs delivered 95 of 95 packets with seed 17. Independent validation of each NR measurement path and handover timing remains pending. Sionna RT scene execution, transmission and reflection reference checks, received-power and SINR comparison, and measured-data fidelity are pending. The reference benchmark compares trace intervals and repeats runs. Per-module scale sweeps, packet accounting through the cutoff, and separate engine initialization and event-loop performance counters remain open.
+
+## Local GUI
+
+Run `python -m netsim.cli gui` from the project directory and open
+`http://127.0.0.1:8765`. The builder opens the reference scenario. Drag a cell
+or UE on the map, or edit its coordinates and other parameters in the inspector.
+Import and export schema-v1 JSON. Prepared trace paths are relative to the
+directory where you launch the GUI. Run `make cpp` before launching a simulation.
+Use Run history to reopen completed runs and replay the planned routes alongside
+the recorded metrics.
+
+Use `--root` and `--build` before `gui` to select another run directory and
+build manifest. Use `gui --port 8766` if the default port is occupied.
+
+### Corridor crossing scenario
+
+Import `scenarios/corridor-crossing.json` in the GUI or run it directly:
+
+```sh
+python -m netsim.cli run scenarios/corridor-crossing.json
+```
+
+One UE walks from the west cell to the east cell at 5 m/s while a stationary
+UE in each cell carries downlink traffic. In replay, select the moving UE's
+packet delay or serving SINR series and watch the association line change cells.

@@ -1,0 +1,92 @@
+"""Command-line entry points for simulation and propagation."""
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from .runner import Runner, TERMINAL
+from .scenario import canonical, resolve
+from .trace import generate
+
+
+def load(path):
+    path = Path(path).resolve()
+    s = json.loads(path.read_text())
+    if s.get("channel", {}).get("type") == "trace":
+        for key in ("csv", "manifest"):
+            s["channel"][key] = str(path.parent / s["channel"][key])
+    return s
+
+
+def wait(runner, run_id):
+    while runner.status(run_id)["state"] not in TERMINAL:
+        time.sleep(0.1)
+    return runner.results(run_id)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="network-sim")
+    parser.add_argument("--root", default="runs")
+    parser.add_argument("--build", default="build/native/build.json")
+    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--timeout-s", type=float, default=300)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("gui").add_argument("--port", type=int, default=8765)
+    for name in ("validate", "run", "trace", "benchmark"):
+        sub.add_parser(name).add_argument("scenario")
+    trace = sub.choices["trace"]
+    trace.add_argument("output", type=Path)
+    trace.add_argument("--scene", type=Path)
+    trace.add_argument("--interval-ns", type=int, default=100_000_000)
+    trace.add_argument("--seed", type=int, default=17)
+    trace.add_argument("--depth", type=int, default=2)
+    trace.add_argument("--samples", type=int, default=100000)
+    for effect in ("reflection", "transmission", "diffuse", "diffraction"):
+        trace.add_argument(f"--{effect}", action="store_true")
+    sub.choices["benchmark"].add_argument("--smoke", action="store_true")
+    for name in ("status", "cancel", "results", "retry"):
+        sub.add_parser(name).add_argument("run_id")
+    args = parser.parse_args()
+    try:
+        if args.command == "validate":
+            print(canonical(resolve(load(args.scenario))), end="")
+            return 0
+        if args.command == "trace":
+            s = load(args.scenario)
+            s["channel"] = {"type": "builtin"}
+            path = generate(resolve(s), args.output, args.interval_ns, args.scene,
+                            seed=args.seed, depth=args.depth, samples=args.samples,
+                            reflection=args.reflection, transmission=args.transmission,
+                            diffuse=args.diffuse, diffraction=args.diffraction)
+            print(path)
+            return 0
+        with Runner(args.root, args.build, workers=args.workers, timeout_s=args.timeout_s) as runner:
+            if args.command == "gui":
+                from .gui import serve
+                serve(runner, args.port)
+                return 0
+            if args.command == "benchmark":
+                from .benchmark import benchmark
+                return benchmark(runner, load(args.scenario), args.smoke)
+            if args.command in {"run", "retry"}:
+                run_id = (runner.submit(load(args.scenario)) if args.command == "run"
+                          else runner.retry(args.run_id))
+                print(run_id, file=sys.stderr, flush=True)
+                try:
+                    value = wait(runner, run_id)
+                except KeyboardInterrupt:
+                    runner.cancel(run_id)
+                    value = wait(runner, run_id)
+                print(canonical(value), end="")
+                return 0 if value["state"] == "succeeded" else 1
+            print(canonical(getattr(runner, args.command)(args.run_id)), end="")
+            return 0
+    except (OSError, ValueError, RuntimeError, KeyError) as error:
+        print(f"network-sim: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

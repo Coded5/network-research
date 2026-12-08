@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "duration_ns": 12000000000,
+  "seeds": [17],
+  "carrier": {"id": "nr", "frequency_hz": 3500000000, "bandwidth_hz": 9000000},
+  "cells": [
+    {"id": "west", "position_m": [20, 30, 3]},
+    {"id": "east", "position_m": [80, 30, 3]}
+  ],
+  "ues": [
+    {"id": "walker", "position_m": [24, 40, 1.5], "velocity_mps": [5, 0, 0], "serving_cell": "west"},
+    {"id": "west-load", "position_m": [28, 34, 1.5], "serving_cell": "west"},
+    {"id": "east-load", "position_m": [72, 34, 1.5], "serving_cell": "east"}
+  ],
+  "association": "handover",
+  "traffic": {"packet_bytes": 1200, "interval_ns": 2000000, "start_ns": 300000000, "stop_ns": 11700000000},
+  "metrics": ["packets_sent", "packets_received", "packet_delay", "serving_sinr", "serving_cell"]
+}

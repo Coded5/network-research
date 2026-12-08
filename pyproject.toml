@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools==75.8.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "network-sim"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+propagation = ["sionna-rt==2.0.1"]
+test = ["pytest==8.3.5"]
+
+[project.scripts]
+network-sim = "netsim.cli:main"
+
+[tool.setuptools]
+packages = ["netsim"]
+
+[tool.setuptools.package-data]
+netsim = ["model/*", "gui_assets/*"]

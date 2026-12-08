@@ -1,0 +1,156 @@
+# Modular Network Simulation Implementation Plan
+
+The first implementation runs reproducible packet-level 5G experiments with OMNeT++, INET, and Simu5G. Python prepares scenarios, launches simulations, and collects results. Sionna RT generates site-specific radio propagation data offline. The first reference scenario uses two cells, a moving UE, and downlink traffic. The same scenario can run with either the built-in channel or the trace-backed channel.
+
+## 1. Core Simulation
+
+### 1.1 OMNeT++ and Python interface
+
+| Layer | Responsibility |
+|---|---|
+| Python scenario compiler | Load a versioned scenario, resolve defaults, validate model requirements, and generate the run configuration. |
+| Python runner | Resolve the simulator build, launch a run, track its status, capture logs, and normalize results. |
+| OMNeT++ with INET and Simu5G | Own simulation time, the event queue, network state, packet processing, and metric emission. |
+| Native extensions | Implement simulator-side model replacements in C++ and expose them as selectable NED types where the pinned version supports that extension point. |
+| Frontend | Submit a scenario and consume status, metrics, and optional traces through the Python runner contract. |
+
+Expose a Python service interface with `validate(scenario)`, `submit(scenario)`, `status(run_id)`, `cancel(run_id)`, and `results(run_id)`. Use it directly from a CLI or notebook and expose it through HTTP if a web frontend is needed. Keep the scenario and results formats independent of the transport. The simulator produces recorded events with simulation timestamps. A frontend can replay those events at any speed.
+
+A scenario contains the schema version, duration, seeds, cell and UE descriptors, traffic, model selections, and requested metrics. Use stable IDs for entities and explicit units in field names, such as `frequency_hz` and `height_m`. Model-specific parameters live under the selected model. Resolve all defaults before launching and save the resolved scenario. Initially support one gNB template and one UE template with configurable counts and positions. Use reusable NED topology templates and emit per-run INI overrides. Generate NED only when the graph cannot be expressed by the selected template.
+
+### 1.2 Native build and headless execution
+
+1. Pin compatible OMNeT++, INET, and Simu5G release tags, the compiler, build mode, and Python dependencies. Run an upstream Simu5G example in Cmdenv before adding project code. Build custom modules as a project shared library where practical. If the channel hook requires a Simu5G change, keep a small patch against the pinned release and build it with the same toolchain.
+2. Give each run its own directory containing the resolved scenario, generated INI, input manifest, log, and native result files. Use a stable build directory and explicit NED and library paths so the run directory can be moved or recreated. Record source revisions, build flags, input hashes, scenario schema version, and seed mappings.
+3. Launch the resolved executable or `opp_run` with Cmdenv, the generated INI, the selected configuration, NED paths, and model libraries. Use an argument array and write logs to files. Put the worker in its own process group so cancellation or a timeout can stop the run and its children. Parallelize independent runs with bounded worker concurrency.
+4. Track queued, running, succeeded, failed, and cancelled states. Check exit status and expected artifacts before marking a run successful. Retain partial logs for diagnosis. Retry in a new attempt directory using the same resolved inputs. Write the final manifest atomically after validation.
+5. Keep OMNeT++ scalars and vectors as raw evidence. Convert selected outputs with the OMNeT++ result tooling for the pinned version into stable tables keyed by run, entity, metric, and simulation time where applicable. Preserve units, aggregation windows, and missing-value semantics. Use CSV for small exports. Add Parquet if vector size justifies it.
+
+### 1.3 Build and development workflow
+
+Use a root Makefile as the entry point for both languages. Build OMNeT++, INET, and Simu5G with the build systems supplied by their pinned releases. Use CMake for project-owned C++ targets, including the trace-backed channel library and optional embedding adapter. Configure CMake with explicit paths to the selected dependency builds, using the same compiler, C++ ABI, and build mode. Build the shared library with position-independent code and keep its runtime library search paths and NED roots in a build manifest the Python runner can read.
+
+Define the Python package and its entry points in `pyproject.toml`. Have Make create a project virtual environment and install dependencies from a lockfile. Install the runner in editable mode for development and build a wheel for distribution. Put Sionna RT in an optional dependency group so a machine running headless simulations from prepared traces can install only the runner dependencies.
+
+| Make target | Work performed |
+|---|---|
+| `make cpp` | Build or resolve the pinned upstream dependencies, then configure and build project-owned C++ targets using `cmake -S . -B build/native` and `cmake --build build/native`. |
+| `make python` | Create or update the virtual environment and install the locked runner dependencies. |
+| `make propagation` | Install the optional propagation dependencies into the project environment for trace generation. |
+| `make build` | Prepare both the native build and the Python environment. |
+| `make test` | Run native tests through CTest, Python tests through pytest, and a headless integration smoke test using the resolved build manifest. |
+| `make benchmark` | Invoke the Python benchmark runner against the selected suite and native build. |
+
+Keep generated binaries, Python environments, and simulation results in separate directories. Use the same Make targets locally and in CI, and report the selected build mode and resolved dependency versions with benchmark results.
+
+### 1.4 Optional in-process control with cppyy
+
+Implement the batch path first. If a Python policy must observe simulator state and make a decision at a simulation-time boundary, add a compiled C++ adapter loaded with `cppyy.include()` and `cppyy.load_library()`. Keep a separate interactive capability with operations such as `open`, `advance_to_decision`, `apply_action`, and `close`. The adapter owns the kernel and model lifetimes, exposes snapshots and actions as plain data, and reports stop reasons such as decision reached, horizon reached, and simulation finished. Define whether a snapshot is taken before or after same-time events and which event applies the action.
+
+Host the adapter in a dedicated Python worker with one active simulation. Begin with one run per worker. Prove that initialization, result recording, finalization, and repeated runs match Cmdenv before enabling worker reuse. NED registrations are process-wide, and native failures terminate the worker. Keep callbacks at explicit decision boundaries and benchmark the cost of crossing into Python at the intended decision frequency.
+
+## 2. Simulation Modules
+
+### 2.1 Module composition
+
+Select models at scenario setup. Use typed NED submodules for simulator-side replacements where the framework exposes them. Use Python providers for offline inputs such as ray-traced channel traces. Both kinds declare their configuration, inputs, output semantics, and prerequisites. Keep framework-specific classes and parameter names behind the Simu5G adapter.
+
+Use three ways to compose an incomplete scenario. Supply a built-in default where behavior is required. Supply a deterministic replacement where an experiment needs to control a dependency, such as fixed serving-cell association. Disable an optional feature only when its consumers support that configuration. Validate combinations before launch. For example, a radio-driven handover experiment requires time-varying measurements for multiple candidate cells even if those measurements are synthetic. A fixed association can still support a scheduling experiment. Report missing metrics as unavailable in the run metadata.
+
+### 2.2 Radio Propagation Simulation
+
+#### 2.2.1 Geometry and propagation inputs
+
+Use Sionna RT to generate propagation data for a fixed 3D scene. Start with one room or corridor, one concrete partition and two fixed gNBs. Use a local Cartesian coordinate frame in meters. Share the coordinate transform, antenna height, carrier frequency, and timestamped UE route between the ray tracer and OMNeT++. Record object geometry, material assignments, electrical properties, and thickness conventions. Material properties and geometry quality determine how much confidence to place in the predicted losses.
+
+Generate a line-of-sight reference first. Enable wall transmission with material loss and specular reflections next. Add diffuse scattering and diffraction in separate runs to measure their contribution and computational cost. Record the enabled effects, maximum interaction depth, sample budget, seed where supported, and Sionna RT version. Use a consistent antenna convention. For the first experiment, use fixed isotropic patterns and convert gain into received power in the simulator. If directional patterns are included later, record which endpoint gains are already in the trace.
+
+#### 2.2.2 Trace generation and format
+
+For the fixed route, sample each gNB–UE pair at the same route timestamps. Include candidate and interfering cells throughout the route, including after association changes. Use a table with an explicit schema:
+
+```text
+time_ns, tx_id, rx_id, carrier_id, gain_db, link_status
+```
+
+Record carrier frequencies, link direction, gain definition, time origin, sampling interval, scene and trajectory hashes, and solver settings in the trace manifest. Define `gain_db` as ten times the base-10 logarithm of the dimensionless power gain at the declared antenna reference planes. Derive a wideband effective gain from the solver's channel coefficients using a documented averaging convention. Represent a solver result with no detected path explicitly and define the corresponding zero-power or configured floor behavior. Keep this distinct from a missing row, which is a data error.
+
+Generate downlink traces first. Require uplink traces if the selected simulation calls the channel adapter for uplink data or feedback, or explicitly document and validate a reciprocity approximation for those links. Include any modeled background transmitters that contribute interference or constrain the first scenario to the links covered by the trace. Where off-route mobility becomes necessary, add a spatial gain map with a specified grid, interpolation method, and domain rather than reusing a trace for a different route.
+
+#### 2.2.3 Simu5G integration
+
+Inspect the pinned release's PHY and channel code before implementing the adapter. Find the gain computation for desired signals, neighboring-cell measurements, active interference, and any CQI or reception decisions that consume those values. Confirm which hooks are selectable through NED. Simu5G channel type names and internals vary by release.
+
+Implement a C++ trace provider keyed by directed endpoint pair and carrier. Load and validate the data once per run, index each link's ordered samples, and query it at simulation time. Use sample-and-hold initially and test convergence as sampling is made finer. Fail validation for unknown endpoints, duplicate keys, mismatched carriers, uncovered time intervals, or unsupported directions. Share immutable trace data across modules within the run.
+
+Replace the propagation contribution at the verified hook while retaining the packet reception, feedback, and scheduling machinery supported by the chosen Simu5G version. Apply the gain to the matching transmit-power scope. Per-resource powers and wideband powers must use consistent bandwidth conventions. Sum co-channel interference and thermal noise in linear units before taking the SINR ratio. Disable built-in path loss, shadowing, fading, or antenna gains on the trace-backed path wherever the same effect is already included. Instrument each measurement path to check which gain source it actually uses. If no clean shared gain hook exists, prototype a narrow patch and document its call sites before committing to the adapter design.
+
+Record per-cell received power and serving-cell SINR with distinct metric names. If the handover algorithm uses RSRP or a filtered measurement, preserve the measurement definition, timing, and filtering of the chosen implementation. Validate those values at the handover decision boundary. A scalar gain supports the initial coverage and packet experiments. Delay spread, beamforming, and frequency-selective scheduling require retaining per-path complex coefficients, delays, angles, or a frequency-domain representation.
+
+### 2.3 Cell Topology
+
+### 2.4 User Traffic
+
+### 2.5 Mobility
+
+### 2.6 Handover
+
+### 2.7 Packet Scheduling
+
+### 2.8 Interference and Spectrum Allocation
+
+### 2.9 Core Network and Backhaul
+
+## 3. Benchmarking and Evaluation
+
+Apply the same benchmark workflow to every simulation aspect. Each module supplies its own workloads, metrics, and reference expectations. The Python runner executes those cases through the normal simulation interface and collects comparable evidence across runs.
+
+### 3.1 Shared benchmark specification
+
+A benchmark case records the scenario and module configuration, baseline or reference, controlled inputs, parameters to vary, seeds, measurement window, required metrics and units, and pass criteria. Use stable case IDs and save the resolved run configuration with the results. A case declares which metrics apply and which capabilities it requires. An unavailable metric is reported as such. A missing required metric fails the case.
+
+For each new module, add one deterministic fixture with a known result, one integration case with its dependencies, and one scale sweep where relevant. Use built-in or scripted dependencies to isolate the module. Then test the same implementation with the configured production models to observe interactions. Verify that the Python-launched upstream reference scenario matches a direct run using the same inputs.
+
+### 3.2 Correctness, reproducibility, and model validity
+
+1. **Check the contract.** Verify units, identifiers, timestamp boundaries, valid ranges, and handling of missing or conflicting inputs. Check that supported defaults and disabled modes produce the documented behavior.
+2. **Check behavior against a reference.** Use a hand calculation, an analytical result, a deterministic reference trace, or a trusted implementation appropriate to the aspect. Declare numerical tolerances and event timing windows before running the case. Test both normal and boundary conditions.
+3. **Check module interactions.** Change one model or input at a time where possible. Verify that downstream modules receive the expected values and that system invariants hold. For packet accounting, reconcile unique sent packets with delivered, dropped, and in-flight packets at the cutoff wherever those outcomes are observable.
+4. **Check repeatability.** Rerun deterministic cases with the same build, settings, and seed. Compare canonical results after excluding wall-clock metadata. For stochastic comparisons, use matched seed lists, document RNG stream mappings, and calculate uncertainty across independent runs. Capture per-seed differences for paired comparisons.
+5. **Check fidelity for the intended use.** Compare against measured data or an independent reference where available. If parameters are calibrated to measurements, evaluate on held-out data. Where validation is limited to synthetic or analytical cases, report that evidence and the conclusions it supports.
+
+| Simulation aspect | Example correctness case | Example workload or outcome |
+|---|---|---|
+| Cell topology | Check expected nodes, links, routes, and reachability in a hand-built graph. | Sweep cells or links and record initialization time and memory. |
+| User traffic | Verify packet sizes and interarrival times against a scripted source. | Sweep flow count and burst size. Measure offered load and delivery ratio. |
+| Mobility | Check positions and timestamps against known waypoints and bounds. | Sweep moving UEs and waypoint density. Measure update cost and trajectory error. |
+| Handover | Feed a scripted measurement crossing and verify the expected association sequence and timing. | Sweep crossing rates. Measure handover frequency and interruption under continuous offered traffic. |
+| Packet scheduling | Check grants against queue state, priorities, and the available resource budget. | Sweep active UEs and offered load. Measure goodput, delay, fairness, and scheduling cost. |
+| Interference and spectrum | Toggle a known co-channel interferer and compare SINR with a linear-power calculation. | Sweep active interferers and carriers. Measure SINR and event-loop cost. |
+| Core network and backhaul | Send traffic over a known bottleneck and verify forwarding, delay, and queue behavior. | Sweep offered load and link capacity. Measure goodput, loss, and delay. |
+| Radio propagation | Compare free-space gain and a one-reflection scene against analytical references. | Sweep scene complexity and trace density. Measure gain error, preprocessing time, and trace size. |
+
+### 3.3 Performance and end-to-end outcomes
+
+Measure input preparation, engine initialization, event execution, and results processing separately. Where applicable, record module-specific preprocessing time, event counts, events per second, simulated seconds per wall-clock second, peak CPU memory, GPU memory, output size, and worker throughput. For an interactive adapter, also record decision round-trip latency at the intended callback frequency.
+
+Use a smoke workload, a representative scenario, and a scale sweep. Compare builds on the same hardware with matched simulation horizons, seeds, and recording settings. Report event counts alongside runtime since a change in model behavior can change the amount of simulated work. Use equivalent inputs and outputs in an isolated fixture when measuring implementation overhead. Report cold and cached runs separately, repeat performance configurations, and summarize the median and spread. Establish regression thresholds after measuring baseline variation and setting a turnaround budget.
+
+For end-to-end cases, define goodput as unique application payload delivered per measurement window and delay as receive time minus send time. Declare warm-up, drain, and cutoff rules. Add decision-specific outcomes such as grant utilization, handover interruption, or coverage error when the scenario supports them. Publish raw results, test verdicts, scenario and input hashes, versions, build settings, and hardware so changes can be compared across module revisions.
+
+### 3.4 First worked example — radio propagation
+
+1. **Validate the trace interface.** Use a hand-written two-cell trace to check exact lookup at a sample boundary, all link directions used by the scenario, and rejection of incomplete input.
+2. **Validate propagation effects.** Compare an unobstructed isotropic link against Friis in its applicable regime, with an initial target of 0.1 dB for the controlled case. Compare transmission through one slab against a material calculation. Verify the path length and delay of one reflection against image-method geometry. Enable one effect at a time.
+3. **Validate integration.** Feed known gains into the simulator and independently check received power and SINR for serving and interfering cells. Use a synthetic crossing to verify handover timing against the configured decision cadence. Then compare the built-in and trace-backed channels with the same route, traffic, and seeds.
+4. **Evaluate fidelity and cost.** Halve the trace sampling interval and increase solver effort separately. Check whether power, handover location, and network outcomes converge within declared tolerances. Measure solver runtime and memory separately from trace replay. Where measured received power is available, report bias and RMSE on held-out positions.
+
+## Technical references
+
+- [OMNeT++ simulation manual](https://doc.omnetpp.org/manual/index)
+- [OMNeT++ kernel embedding](https://doc.omnetpp.org/manual/ch-embedding)
+- [cppyy shared libraries and headers](https://cppyy.readthedocs.io/en/latest/toplevel.html)
+- [Simu5G installation and release compatibility](https://github.com/Unipisa/Simu5G/blob/master/doc/src/install.rst)
+- [Simu5G PHY and channel selection](https://simu5g.org/neddoc/simu5g.stack.phy.PhyBase.html)
+- [Sionna RT path solver](https://nvlabs.github.io/sionna/rt/api/paths_solvers.html)
+- [Sionna RT radio map solver](https://nvlabs.github.io/sionna/rt/api/radio_map_solvers.html)
