@@ -62,10 +62,12 @@ def identifier(value):
 
 def resolve(scenario):
     s = fields(copy.deepcopy(scenario), {
-        "traffic": {}, "association": "fixed", "channel": {"type": "builtin"},
+        "traffic": {}, "traffic_groups": None, "warmup_s": 0, "association": "fixed", "channel": {"type": "builtin"},
         "interference": {"model": "native"},
         "metrics": ["packets_sent", "packets_received", "packet_delay"],
     }, ("schema_version", "duration_ns", "seeds", "carrier", "cells", "ues"))
+    if s["traffic_groups"] is None:
+        s.pop("traffic_groups")
     integer(s["schema_version"], 1, 1)
     integer(s["duration_ns"], 2, 9 * 10**18)
     if not isinstance(s["seeds"], list) or not s["seeds"]:
@@ -147,6 +149,10 @@ def resolve(scenario):
     else:
         interference = fields(interference, {}, ("model",))
     s["interference"] = interference
+
+    number(s["warmup_s"], 0, s["duration_ns"] / 1e9)
+    from .traffic import expand
+    expand(s)
     return s
 
 
@@ -207,12 +213,7 @@ def ini(s, seed):
             cell = cells[node["serving_cell"]]
             lines.extend([f"{prefix}.macCellId = 0", f"{prefix}.masterId = 0",
                           f"{prefix}.nrMacCellId = {cell}", f"{prefix}.nrMasterId = {cell}",
-                          f"{prefix}.numApps = 1", f'{prefix}.app[0].typename = "UdpSink"',
-                          f"{prefix}.app[0].localPort = 3000"])
-            app = f"*.server.app[{i}]"
-            lines.extend([f'{app}.typename = "UdpBasicApp"', f'{app}.destAddresses = "ue[{i}]"',
-                          f"{app}.destPort = 3000", f"{app}.messageLength = {t['packet_bytes']}B",
-                          f"{app}.sendInterval = {seconds(t['interval_ns'])}",
-                          f"{app}.startTime = {seconds(t['start_ns'])}",
-                          f"{app}.stopTime = {seconds(t['stop_ns'])}"])
+                          f"{prefix}.numApps = 1"])
+    from .traffic import application_ini
+    lines.extend(application_ini(s))
     return "\n".join(lines) + "\n"

@@ -76,6 +76,8 @@ class Runner:
                 check["channel"][key] = str(path / scenario["channel"][key])
             self.validate(check)
         publish(path / "scenario.json", scenario)
+        from .traffic import expand
+        publish(path / "flows.json", expand(scenario))
         for seed in scenario["seeds"]:
             attempt = path / str(seed)
             attempt.mkdir()
@@ -205,6 +207,9 @@ class Runner:
                 entry["unavailable_metrics"] = normalize(
                     attempt / "raw.csv", attempt / "metrics.csv", run_id, seed, scenario,
                     attempt / "radio.csv", attempt / "interference.csv")
+                if "traffic_groups" in scenario:
+                    from .traffic_results import summarize
+                    publish(attempt / "traffic.json", summarize(attempt / "raw.csv", scenario))
                 entry["results_wall_s"] = time.monotonic() - started
                 if scenario["channel"]["type"] == "trace" and not (attempt / "radio.csv").stat().st_size:
                     raise RuntimeError("No radio observations from the trace adapter")

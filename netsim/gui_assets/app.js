@@ -97,7 +97,20 @@ function renderEditor() {
             draw();
         };
     }
+    if (draft.traffic_groups) {
+        const groups = section(root, "Traffic groups", true);
+        const editor = element("textarea", "", groups);
+        editor.setAttribute("aria-label", "Traffic groups JSON");
+        editor.rows = 12;
+        editor.style.width = "100%";
+        editor.value = JSON.stringify(draft.traffic_groups, null, 2);
+        editor.onchange = () => {
+            try { draft.traffic_groups = JSON.parse(editor.value); by("notice").textContent = ""; }
+            catch (error) { by("notice").textContent = error.message; }
+        };
+    }
     const sim = section(root, "Simulation");
+    field(sim, "Warm-up (s)", draft, "warmup_s");
     field(sim, "Duration (ns)", draft, "duration_ns");
     const seed = {list: draft.seeds.join(", ")};
     field(sim, "Seeds (comma separated)", seed, "list", null, () => {

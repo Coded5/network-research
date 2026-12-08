@@ -129,3 +129,33 @@ traffic-receiving UE to the neighboring cell, or import
 `scenarios/interference-pilot.json`. With handover enabled, serving cells can
 change during the run. A nonzero fixed Model 1 value applies even when neighbors
 are silent.
+
+### Mixed UDP traffic profiles
+
+Section 2.4 of IMPLEMENTATION.md is supported through optional `traffic_groups`.
+Import `scenarios/traffic-profiles.json` for one UE per class, including uplink
+mMTC. The GUI exposes imported traffic groups as editable JSON. Each group defines
+name, UE count, direction, payload bytes, periodic or Poisson arrival, mean interval,
+start and stop in seconds, and an optional deadline. Groups assign UEs in scenario
+order. Each flow gets a distinct port and its assignment is saved in `flows.json`.
+Group sources use independent RNG streams and a random phase over one interval.
+
+Generate the specified class mix at another scale:
+
+```sh
+python -m netsim.cli traffic-scenario scenarios/traffic-profiles.json /tmp/mix.json --ues 100
+python -m netsim.cli run /tmp/mix.json
+```
+
+Add `--arrival poisson` or `--high-load` to select the workload variants.
+Each seed produces `traffic.json` with per-flow and per-class payload counts,
+goodput, delivery ratio, deadline success, delay percentiles, and 5th-percentile
+UE throughput. Measurement uses packets sent after `warmup_s` and before each
+source's stop time. Receives are included through the simulation horizon to allow
+drain time. Legacy `traffic` scenarios retain their deterministic starts.
+
+The three-seed good-channel fixture delivered every measured packet. URLLC
+deadline success was zero for its 1 ms application deadline. These UDP profiles
+use the framework's existing radio scheduling. Historical week-2 loss remains
+unexplained because its input configuration and layer counters are unavailable.
+Application delivery alone cannot establish radio-interface compliance.

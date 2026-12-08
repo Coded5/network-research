@@ -25,13 +25,23 @@ def normalize(export, output, run_id, seed, scenario, radio=None, interference=N
             module = row["module"]
             if metric == "serving_cell" and not module.endswith(".cellularNic.nrPhy"):
                 continue
-            if metric == "packets_sent" and not re.search(r"\.server\.app\[\d+\]$", module):
-                continue
-            if metric in {"packets_received", "packet_delay"} and not re.search(
-                    r"\.ue\[\d+\]\.app\[0\]$", module):
-                continue
+            if metric in {"packets_sent", "packets_received", "packet_delay"}:
+                from .traffic import expand
+                applications = {}
+                for flow in expand(scenario):
+                    ue = f".ue[{flow['ue_index']}].app[0]"
+                    server = f".server.app[{flow['ue_index']}]"
+                    sender, sink = (server, ue) if flow["direction"] == "downlink" else (ue, server)
+                    applications[sender if metric == "packets_sent" else sink] = flow["ue_id"]
+                entity = next((entity for suffix, entity in applications.items() if module.endswith(suffix)), None)
+                if entity is None:
+                    continue
+            else:
+                entity = None
             match = re.search(r"\.(ue|gnb)\[(\d+)\](?:\.|$)", module)
-            if match:
+            if entity is not None:
+                pass
+            elif match:
                 group = "ues" if match[1] == "ue" else "cells"
                 entity = scenario[group][int(match[2])]["id"]
             elif metric == "packets_sent" and (app := re.search(r"\.server\.app\[(\d+)\]$", module)):
