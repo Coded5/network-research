@@ -129,3 +129,73 @@ traffic-receiving UE to the neighboring cell, or import
 `scenarios/interference-pilot.json`. With handover enabled, serving cells can
 change during the run. A nonzero fixed Model 1 value applies even when neighbors
 are silent.
+
+## User traffic
+
+Set `traffic` to a list of groups to mix traffic classes. Groups claim UEs in
+scenario order, and their `ue_count` values must add up to the number of UEs.
+Each UE carries one UDP flow, or one each way when `direction` is `both`. A single `traffic` object applies to every UE.
+
+| `profile` | Default direction | Payload | Mean interval | Deadline |
+|---|---|---|---|---|
+| `custom` (default) | Downlink | 512 B | 20 ms | None |
+| `embb` | Downlink | 1400 B | 20 ms | None |
+| `urllc` | Downlink | 32 B | 1 ms | 1 ms |
+| `mmtc` | Uplink | 100 B | 2 s | None |
+
+Set `direction` to `downlink`, `uplink` or `both`. With `both`, each direction
+carries the full packet size and rate, and results are listed separately.
+Any group can also override `packet_bytes`, `interval_ns`, `start_ns`,
+`stop_ns` and `deadline_ns`. Arrivals are Poisson by default. A single `traffic` object without a
+`profile` stays periodic, so older scenarios keep their results. With
+`random_phase`, each flow starts at a random time within one interval of
+`start_ns`. It is on for the three named profiles and off for `custom`.
+If any group has random timing, all traffic uses its own random number stream.
+
+```sh
+python3 -m netsim.cli run scenarios/traffic-mix.json
+```
+
+Each attempt in the run manifest has a `traffic` list with packet counts,
+goodput, 5th percentile UE goodput, delay percentiles and the share of sent
+packets delivered within the deadline. The GUI shows most of these in the run
+results. Goodput is the received payload divided by the time from `start_ns` to
+`stop_ns`. Packets still in flight at the end count as undelivered, so set
+`stop_ns` before the end of the run. Delay is measured between applications, so
+it does not show compliance with ITU radio latency targets. Profiles do not give
+a class radio priority.
+
+| `arrival` | Behavior |
+|---|---|
+| `poisson` | Exponential gaps with mean `interval_ns` |
+| `periodic` | Constant gap of `interval_ns` |
+| `full_buffer` | Offers 8 bit/s per Hz of carrier bandwidth, so the queue stays full. Only goodput is reported. |
+| `uniform` | Each device sends one packet at a uniformly random time between `start_ns` and `stop_ns` |
+| `beta` | As `uniform`, but with Beta(3,4) times, for synchronized devices |
+
+For full-buffer groups, leave `stop_ns` at the end of the run. Otherwise the
+queue drains after the measurement window and inflates goodput.
+
+Set the top-level `scheduler` to `pf` for proportional fair. The default,
+`maxci`, serves the best channel first and can starve other UEs when a
+full-buffer UE is present.
+
+### Scenarios based on papers
+
+The files in `scenarios/papers/` use the traffic models of published studies.
+They do not reproduce the papers' results: Simu5G runs here with 1 ms slots,
+omnidirectional sites and scheduled uplink.
+
+| Scenario | Source | From the source | Changed or assumed here |
+|---|---|---|---|
+| `abreu-2019-uplink` | [Abreu et al., VTC 2019](https://doi.org/10.1109/VTCSpring.2019.8746557) | Uplink, 4 GHz, 500 m between sites, 1 full-buffer eMBB and 10 URLLC UEs per cell, 32 B Poisson with 100 ms mean | 7 cells instead of 21, PF scheduler, no grant-free access or mini-slots |
+| `karimi-2019-downlink` | [Karimi et al., VTC 2019](https://doi.org/10.1109/VTCSpring.2019.8746407) | Downlink, 2 GHz, 500 m between sites, full-buffer eMBB, 50 B Poisson URLLC, PF baseline. The 10 ms mean matches 4 Mbit/s over 100 UEs. | 7 cells instead of 21, 10 URLLC and 1 eMBB UE per cell instead of 100 and 10, no mini-slots |
+| `3gpp-mtc-beta-1000` | 3GPP model in [Laner et al.](https://www.eurecom.fr/publication/4079/download/cm-publi-4079.pdf) | 1000 devices, Beta(3,4) over 10 s | 100 B packets, one cell |
+| `3gpp-mtc-beta-100`, `3gpp-mtc-uniform-100` | Same | Beta(3,4) over 10 s, uniform over 60 s | 100 devices for a shorter run, 100 B packets, one cell |
+| `seliem-2025-voip` | [Seliem et al.](https://arxiv.org/abs/2508.12785) | Simu5G, 1 UE, 50 resource blocks, 160 B every 20 ms | One flow each way at the same time instead of several flows per direction, 2 GHz carrier |
+
+The 1000-device run takes about five minutes, so raise the time limit:
+
+```sh
+python3 -m netsim.cli --timeout-s 1800 run scenarios/papers/3gpp-mtc-beta-1000.json
+```

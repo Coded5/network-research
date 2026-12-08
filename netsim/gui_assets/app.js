@@ -1,6 +1,6 @@
 const by = id => document.getElementById(id);
 const map = by("map"), chart = by("chart");
-let draft, metricNames, interferenceModels, interferenceDefaults, selected, frame, drag, run, rows = [], clock = 0;
+let draft, metricNames, interferenceModels, interferenceDefaults, trafficProfiles, arrivals, selected, frame, drag, run, rows = [], clock = 0;
 let playing = false, last = 0, generation = 0;
 
 async function api(path, body) {
@@ -52,7 +52,66 @@ function field(parent, title, object, key, choices, redraw = draw) {
     };
     return input;
 }
+// Groups claim UEs in list order.
+const groupOf = (traffic, index) => traffic.find(group => (index -= group.ue_count) < 0);
+function checkbox(parent, title, checked, change) {
+    const input = element("input", "", element("label", title, parent));
+    input.type = "checkbox";
+    input.checked = checked;
+    input.onchange = () => change(input.checked);
+}
+function renderTraffic(root, open) {
+    const panel = section(root, "Traffic", open);
+    panel.id = "traffic";
+    const refresh = () => { renderEditor(); draw(); };
+    let first = 0;
+    draft.traffic.forEach((group, index) => {
+        const box = element("fieldset", "", panel);
+        element("legend", group.name, box);
+        const members = draft.ues.slice(first, first += group.ue_count || 0).map(ue => ue.id);
+        element("p", "UEs: " + (members.join(", ") || "none"), box);
+        field(box, "Name", group, "name").onchange = refresh;
+        field(box, "Profile", group, "profile", Object.keys(trafficProfiles), () => {
+            // Custom keeps the current values as a starting point.
+            if (group.profile !== "custom") Object.assign(group, trafficProfiles[group.profile]);
+            refresh();
+        });
+        field(box, "Number of UEs", group, "ue_count").onchange = refresh;
+        field(box, "Direction", group, "direction", ["downlink", "uplink", "both"]);
+        field(box, "Arrivals", group, "arrival", arrivals, refresh);
+        field(box, "Packet size (bytes)", group, "packet_bytes");
+        const usesInterval = ["periodic", "poisson"].includes(group.arrival);
+        if (usesInterval) field(box, "Mean interval (ns)", group, "interval_ns");
+        field(box, "Start (ns)", group, "start_ns");
+        field(box, "Stop (ns)", group, "stop_ns");
+        // An empty number input becomes null in JSON, which means no deadline.
+        field(box, "Deadline (ns, optional)", group, "deadline_ns").type = "number";
+        if (usesInterval) checkbox(box, "Random start within one interval", group.random_phase,
+            checked => { group.random_phase = checked; });
+        if (draft.traffic.length > 1) element("button", "Remove group", box).onclick = () => {
+            draft.traffic.splice(index, 1);
+            draft.traffic[Math.max(0, index - 1)].ue_count += group.ue_count;
+            refresh();
+        };
+    });
+    element("button", "Add traffic group", panel).onclick = () => {
+        const donor = draft.traffic.findLast(group => group.ue_count > 1);
+        if (!donor) {
+            by("notice").textContent = "Each group needs a UE. Add a UE first.";
+            return;
+        }
+        donor.ue_count--;
+        let i = 1;
+        while (draft.traffic.some(group => group.name === "group" + i)) i++;
+        const {start_ns, stop_ns} = draft.traffic.at(-1);
+        const custom = trafficProfiles.custom;
+        draft.traffic.push({...custom, interval_ns: Math.min(custom.interval_ns, draft.duration_ns),
+            profile: "custom", name: "group" + i, ue_count: 1, start_ns, stop_ns});
+        refresh();
+    };
+}
 function renderEditor() {
+    const trafficOpen = by("traffic")?.open;
     const root = by("fields");
     root.replaceChildren();
     if (!selected || ![...draft.cells, ...draft.ues].includes(selected))
@@ -92,6 +151,10 @@ function renderEditor() {
                 if (!list.some(c => c !== node && c.id === replacement)) return;
                 dependents.forEach(ue => ue.serving_cell = replacement);
             }
+            if (list === draft.ues) {
+                const group = groupOf(draft.traffic, list.indexOf(node));
+                if (group && !--group.ue_count) draft.traffic.splice(draft.traffic.indexOf(group), 1);
+            }
             list.splice(list.indexOf(node), 1);
             renderEditor();
             draw();
@@ -104,10 +167,10 @@ function renderEditor() {
         draft.seeds = seed.list.split(",").map(item => item.trim() ? Number(item) : null);
     });
     field(sim, "Association", draft, "association", ["fixed", "handover"]);
-    for (const [title, data] of [["Carrier", draft.carrier], ["Traffic", draft.traffic]]) {
-        const panel = section(root, title);
-        for (const key of Object.keys(data)) field(panel, key.replaceAll("_", " "), data, key);
-    }
+    field(sim, "Scheduler", draft, "scheduler", ["maxci", "pf"]);
+    const carrier = section(root, "Carrier");
+    for (const key of Object.keys(draft.carrier)) field(carrier, key.replaceAll("_", " "), draft.carrier, key);
+    renderTraffic(root, trafficOpen);
     const channel = section(root, "Channel", draft.channel.type === "trace");
     field(channel, "Model", draft.channel, "type", ["builtin", "trace"], () => {
         draft.channel = draft.channel.type === "trace"
@@ -135,12 +198,9 @@ function renderEditor() {
     }
     const metrics = section(root, "Recorded metrics");
     for (const key of metricNames) {
-        const checkbox = element("input", "", element("label", key.replaceAll("_", " "), metrics));
-        checkbox.type = "checkbox";
-        checkbox.checked = draft.metrics.includes(key);
-        checkbox.onchange = () => {
-            draft.metrics = checkbox.checked ? [...draft.metrics, key] : draft.metrics.filter(m => m !== key);
-        };
+        checkbox(metrics, key.replaceAll("_", " "), draft.metrics.includes(key), checked => {
+            draft.metrics = checked ? [...draft.metrics, key] : draft.metrics.filter(m => m !== key);
+        });
     }
 }
 function surface(canvas) {
@@ -196,7 +256,7 @@ function draw() {
         if (cell) line(position(ue, clock), cell.position_m, "#658ba0", [2, 4]);
     }
     for (const [nodes, cell] of [[scenario.cells, true], [scenario.ues, false]]) {
-        for (const node of nodes) {
+        for (const [index, node] of nodes.entries()) {
             const [x, y] = xy(cell ? node.position_m : position(node, clock));
             ctx.fillStyle = cell ? "#78e4d2" : "#f7bd76";
             ctx.beginPath();
@@ -204,7 +264,9 @@ function draw() {
             else ctx.arc(x, y, 6, 0, Math.PI * 2);
             ctx.fill();
             if (!run && node === selected) { ctx.strokeStyle = "#fff"; ctx.stroke(); }
-            ctx.fillText(node.id, x + 10, y - 8);
+            // Runs made before traffic groups existed store a single object.
+            const group = !cell && scenario.traffic.length > 1 && groupOf(scenario.traffic, index);
+            ctx.fillText(group ? `${node.id} (${group.name})` : node.id, x + 10, y - 8);
         }
     }
     if (run) {
@@ -268,10 +330,11 @@ function addNode(cell) {
     const node = {id: prefix + i, position_m: [x + 8, y + 8, z]};
     if (!cell) Object.assign(node, {velocity_mps: [0, 0, 0], serving_cell: draft.cells[0].id});
     list.push(node);
+    if (!cell) draft.traffic.at(-1).ue_count++;
     selected = node;
     renderEditor(); draw();
 }
-const seriesKey = row => [row.metric, row.entity_id, row.peer_id].filter(Boolean).join(" / ");
+const seriesKey = row => [row.metric, row.entity_id, row.peer_id, row.direction].filter(Boolean).join(" / ");
 function drawChart() {
     const {ctx, width, height} = surface(chart);
     const data = seriesData;
@@ -322,6 +385,24 @@ async function refreshHistory(current = "") {
     by("history").options[0].text = "Run history";
     history.forEach((r, i) => by("history").options[i + 1].text = r.run_id.slice(0, 10) + " · " + r.state);
 }
+function showTraffic(groups) {
+    const table = element("table", "", by("summary"));
+    element("caption", "Traffic groups", table);
+    const head = element("tr", "", element("thead", "", table));
+    for (const title of ["Group", "Delivered", "Goodput", "Delay p50 / p99", "In deadline"])
+        element("th", title, head).scope = "col";
+    const body = element("tbody", "", table);
+    const show = (value, scale, digits, unit) => value == null ? "–" : (value * scale).toFixed(digits) + unit;
+    for (const group of groups) {
+        const row = element("tr", "", body);
+        element("th", `${group.name} ${group.direction}`, row).scope = "row";
+        for (const text of [
+            `${group.packets_received ?? "–"}/${group.packets_sent ?? "–"} (${show(group.delivery_ratio, 100, 1, "%")})`,
+            show(group.goodput_bps, 1e-3, 1, " kbit/s"),
+            `${show(group.delay_p50_s, 1e3, 2, "")} / ${show(group.delay_p99_s, 1e3, 2, " ms")}`,
+            show(group.deadline_success_ratio, 100, 1, "%")]) element("td", text, row);
+    }
+}
 async function readSeed() {
     const token = ++generation;
     rows = [];
@@ -342,8 +423,12 @@ async function readSeed() {
             return values.length ? values.reduce((count, row) => count + Number(row.value), 0) : null;
         };
         const sent = total("packets_sent"), received = total("packets_received");
-        const ratio = sent && received !== null ? (received / sent * 100).toFixed(1) + "%" : "Unavailable";
+        // Full-buffer sources overflow their queue by design.
+        const saturated = Array.isArray(run.scenario.traffic) && run.scenario.traffic.some(g => g.arrival === "full_buffer");
+        const ratio = saturated ? "not meaningful with full-buffer traffic" : sent && received !== null ? (received / sent * 100).toFixed(1) + "%" : "Unavailable";
         element("p", `Sent ${sent ?? "unavailable"} · Received ${received ?? "unavailable"} · Delivery ${ratio}`, by("summary"));
+        const attempt = run.result?.attempts.find(a => String(a.seed) === seed);
+        if (attempt?.traffic) showTraffic(attempt.traffic);
         const interference = rows.filter(row => row.metric === "interference_power");
         if (interference.length) {
             const active = interference.filter(row => Number(row.value) > 0);
@@ -352,7 +437,7 @@ async function readSeed() {
         } else {
             element("p", "Interference power was not recorded in this run. Enable interference_power under Recorded metrics for a new run.", by("summary"));
         }
-        const missing = run.result?.attempts.find(a => String(a.seed) === seed)?.unavailable_metrics || [];
+        const missing = attempt?.unavailable_metrics || [];
         if (missing.length) element("p", "Unavailable · " + missing.join(", "), by("summary"));
     }
     options(by("series"), [...new Set(rows.filter(r => r.time_ns && Number.isFinite(Number(r.value))).map(seriesKey))]);
@@ -393,6 +478,8 @@ async function start() {
     draft = reference.scenario;
     interferenceModels = reference.interference_models;
     interferenceDefaults = reference.interference_defaults;
+    trafficProfiles = reference.traffic_profiles;
+    arrivals = reference.arrivals;
     metricNames = reference.metrics;
     renderEditor(); draw();
     await refreshHistory();
@@ -427,12 +514,9 @@ action("import", () => by("file").click());
 by("file").onchange = async () => {
     try {
         const data = JSON.parse(await by("file").files[0].text());
-        await api("/api/validate", data);
+        const {traffic} = await api("/api/validate", data);
         const defaults = (await api("/api/reference")).scenario;
-        draft = {...defaults, ...data,
-            traffic: {packet_bytes: 512, interval_ns: Math.min(20000000, data.duration_ns),
-                start_ns: Math.min(100000000, Math.floor(data.duration_ns / 2)),
-                stop_ns: data.duration_ns, ...data.traffic}};
+        draft = {...defaults, ...data, traffic};
         draft.ues = draft.ues.map(ue => ({velocity_mps: [0, 0, 0], ...ue}));
         if (draft.channel.type === "trace") draft.channel = {no_path_floor_db: -300, ...draft.channel};
         const parameters = {constant: "constant_w", rician: "k_db"};

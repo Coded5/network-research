@@ -7,7 +7,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .runner import TERMINAL
-from .scenario import DEFAULT_INTERFERENCE_W, DEFAULT_RICIAN_K_DB, INTERFERENCE_MODELS, METRICS
+from .scenario import (ARRIVALS, DEFAULT_INTERFERENCE_W, DEFAULT_RICIAN_K_DB, INTERFERENCE_MODELS,
+                       METRICS, TRAFFIC_PROFILES)
 
 ASSETS = Path(__file__).with_name("gui_assets")
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -57,6 +58,7 @@ def handler(runner, workspace):
             if not write and path == "/api/reference":
                 return {"scenario": runner.validate(json.loads((ASSETS / "reference.json").read_text())),
                         "metrics": list(METRICS),
+                        "traffic_profiles": TRAFFIC_PROFILES, "arrivals": ARRIVALS,
                         "interference_models": list(INTERFERENCE_MODELS),
                         "interference_defaults": {"constant_w": DEFAULT_INTERFERENCE_W, "k_db": DEFAULT_RICIAN_K_DB}}
             if not write and path == "/api/runs":
@@ -78,8 +80,7 @@ def handler(runner, workspace):
                             raise ValueError("Trace files must be inside the workspace")
                         channel[key] = str(source)
                 if path == "/api/validate":
-                    runner.validate(scenario)
-                    return {"valid": True}
+                    return {"valid": True, "traffic": runner.validate(scenario)["traffic"]}
                 if not runner.build_path.is_file():
                     raise ValueError("Build manifest is missing. Run make cpp first.")
                 return {"run_id": runner.submit(scenario)}

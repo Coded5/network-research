@@ -39,7 +39,10 @@ class GuiHTTP(unittest.TestCase):
             self.assertEqual(status, 200)
             scenario = reference["scenario"]
             scenario["ues"][0]["position_m"] = [35, 41, 2]
-            self.assertEqual(request("/api/validate", scenario), (200, {"valid": True}))
+            status, checked = request("/api/validate", scenario)
+            self.assertEqual((status, checked["valid"]), (200, True))
+            self.assertEqual(checked["traffic"], scenario["traffic"])
+            self.assertIn("mmtc", reference["traffic_profiles"])
             self.assertEqual(request("/api/runs", scenario)[0], 400)
             self.assertEqual(request("/api/runs", scenario, "https://example.org")[0], 403)
             self.assertEqual(request("/api/runs/../../etc/passwd")[0], 404)

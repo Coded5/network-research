@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "duration_ns": 10000000000,
+  "seeds": [17],
+  "carrier": {"id": "nr", "frequency_hz": 3500000000, "bandwidth_hz": 9000000},
+  "cells": [
+    {"id": "west", "position_m": [20, 30, 3]},
+    {"id": "east", "position_m": [80, 30, 3]}
+  ],
+  "ues": [
+    {"id": "video1", "position_m": [28, 38, 1.5], "serving_cell": "west"},
+    {"id": "video2", "position_m": [72, 38, 1.5], "serving_cell": "east"},
+    {"id": "control1", "position_m": [24, 24, 1.5], "serving_cell": "west"},
+    {"id": "control2", "position_m": [76, 24, 1.5], "serving_cell": "east"},
+    {"id": "sensor1", "position_m": [12, 36, 1.5], "serving_cell": "west"},
+    {"id": "sensor2", "position_m": [16, 20, 1.5], "serving_cell": "west"},
+    {"id": "sensor3", "position_m": [34, 28, 1.5], "serving_cell": "west"},
+    {"id": "sensor4", "position_m": [66, 28, 1.5], "serving_cell": "east"},
+    {"id": "sensor5", "position_m": [84, 20, 1.5], "serving_cell": "east"},
+    {"id": "sensor6", "position_m": [88, 36, 1.5], "serving_cell": "east"}
+  ],
+  "traffic": [
+    {"name": "embb", "profile": "embb", "ue_count": 2, "stop_ns": 9500000000},
+    {"name": "urllc", "profile": "urllc", "ue_count": 2, "stop_ns": 9500000000},
+    {"name": "mmtc", "profile": "mmtc", "ue_count": 6, "stop_ns": 9500000000}
+  ]
+}

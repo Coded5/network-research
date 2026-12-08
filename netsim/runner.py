@@ -11,8 +11,9 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .results import normalize
-from .scenario import INTERFERENCE_METRICS, MODEL, canonical, digest, ini, resolve
+from .results import normalize, summarize_traffic
+from .scenario import (INTERFERENCE_METRICS, MODEL, canonical, digest, flows, ini, resolve,
+                       resolve_traffic)
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
@@ -88,6 +89,8 @@ class Runner:
             "run_id": run_id, "retry_of": parent.name if parent else None,
             "schema_version": scenario["schema_version"], "build": build,
             "seed_mapping": {str(seed): {"seed-set": seed} for seed in scenario["seeds"]},
+            "traffic_assignment": {scenario["ues"][flow["ue"]]["id"]: flow["group"]["name"]
+                                   for flow in flows(scenario)},
             "inputs": {str(p.relative_to(path)): digest(p) for p in sorted(files)},
             "preparation_s": time.monotonic() - started,
         }
@@ -108,6 +111,9 @@ class Runner:
                 raise ValueError(f"Original input changed: {name}")
         scenario = json.loads((parent / "scenario.json").read_text())
         scenario.setdefault("interference", {"model": "native"})
+        # Runs made before traffic groups existed store a single traffic object.
+        scenario["traffic"] = resolve_traffic(scenario["traffic"], len(scenario["ues"]),
+                                              scenario["duration_ns"])
         if scenario["channel"]["type"] == "trace":
             for key in ("csv", "manifest"):
                 scenario["channel"][key] = str(parent / scenario["channel"][key])
@@ -205,6 +211,7 @@ class Runner:
                 entry["unavailable_metrics"] = normalize(
                     attempt / "raw.csv", attempt / "metrics.csv", run_id, seed, scenario,
                     attempt / "radio.csv", attempt / "interference.csv")
+                entry["traffic"] = summarize_traffic(attempt / "metrics.csv", scenario)
                 entry["results_wall_s"] = time.monotonic() - started
                 if scenario["channel"]["type"] == "trace" and not (attempt / "radio.csv").stat().st_size:
                     raise RuntimeError("No radio observations from the trace adapter")
