@@ -95,3 +95,45 @@ Path("raw.csv").write_text(
             runner.cancel(active)
             self.assertEqual(finish(active)["state"], "cancelled")
             self.assertEqual(finish(queued)["state"], "cancelled")
+
+    def test_interference_selection_and_metrics(self):
+        self.assertEqual(resolve(self.scenario)["interference"], {"model": "native"})
+        self.scenario["interference"] = {"model": "constant", "constant_w": 0}
+        self.scenario["metrics"] = ["interference_power", "data_sinr"]
+        simulator = self.fake("radio-simulator", '''
+import os
+assert os.environ["NETWORK_SIM_INTERFERENCE"] == "constant"
+assert os.environ["NETWORK_SIM_CONSTANT_W"] == "0"
+assert os.environ["NETWORK_SIM_FADING_SEED"] == "17"
+Path("native.sca").write_text("scalar evidence")
+Path(os.environ["NETWORK_SIM_INTERFERENCE_CSV"]).write_text("125,gnb[0],ue[0],2,0,4.5\\n")
+''')
+        export = self.fake("radio-exporter", '''
+Path("raw.csv").write_text("type,module,name,value,vectime,vecvalue\\n")
+''')
+        build = self.root / "build.json"
+        config = {"opp_run": simulator, "scavetool": export,
+                  "library_paths": [], "ned_paths": [], "libraries": []}
+        build.write_text(json.dumps(config))
+        with Runner(self.root / "runs", build, workers=1, timeout_s=2) as runner:
+            with self.assertRaisesRegex(ValueError, "interference hook"):
+                runner.submit(self.scenario)
+            config["interference_models"] = True
+            build.write_text(json.dumps(config))
+            run_id = runner.submit(self.scenario)
+            deadline = time.monotonic() + 5
+            while runner.status(run_id)["state"] not in TERMINAL:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            result = runner.results(run_id)
+            self.assertEqual(result["state"], "succeeded", result)
+            self.assertEqual(result["attempts"][0]["unavailable_metrics"], [])
+            with (runner.root / run_id / "17/metrics.csv").open() as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual([row["value"] for row in rows], ["0", "4.5"])
+            self.assertTrue(all(row["entity_id"] == "walker" and row["peer_id"] == "west" for row in rows))
+        for interference in ({"model": "typo"}, {"model": "constant", "constant_w": -1},
+                             {"model": "rayleigh", "k_db": 6}):
+            self.scenario["interference"] = interference
+            with self.assertRaises(ValueError):
+                resolve(self.scenario)

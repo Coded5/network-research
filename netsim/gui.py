@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .runner import TERMINAL
-from .scenario import METRICS
+from .scenario import DEFAULT_INTERFERENCE_W, DEFAULT_RICIAN_K_DB, INTERFERENCE_MODELS, METRICS
 
 ASSETS = Path(__file__).with_name("gui_assets")
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -56,7 +56,9 @@ def handler(runner, workspace):
         def api(self, path, write):
             if not write and path == "/api/reference":
                 return {"scenario": runner.validate(json.loads((ASSETS / "reference.json").read_text())),
-                        "metrics": list(METRICS)}
+                        "metrics": list(METRICS),
+                        "interference_models": list(INTERFERENCE_MODELS),
+                        "interference_defaults": {"constant_w": DEFAULT_INTERFERENCE_W, "k_db": DEFAULT_RICIAN_K_DB}}
             if not write and path == "/api/runs":
                 statuses = sorted(runner.root.glob("*/status.json"), key=lambda p: p.stat().st_mtime,
                                   reverse=True)

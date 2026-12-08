@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .results import normalize
-from .scenario import MODEL, canonical, digest, ini, resolve
+from .scenario import INTERFERENCE_METRICS, MODEL, canonical, digest, ini, resolve
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
@@ -55,6 +55,10 @@ class Runner:
         build = json.loads(self.build_path.read_text())
         if scenario["channel"]["type"] == "trace" and not build.get("trace_channel"):
             raise ValueError("Resolved build lacks the trace channel patch")
+        model = scenario["interference"]["model"]
+        observes_interference = INTERFERENCE_METRICS.keys() & set(scenario["metrics"])
+        if (model != "native" or observes_interference) and not build.get("interference_models"):
+            raise ValueError("Resolved build lacks the interference hook. Run make cpp to rebuild.")
         run_id = uuid.uuid4().hex
         path = self._path(run_id)
         path.mkdir(parents=True)
@@ -103,6 +107,7 @@ class Runner:
             if digest(parent / name) != expected:
                 raise ValueError(f"Original input changed: {name}")
         scenario = json.loads((parent / "scenario.json").read_text())
+        scenario.setdefault("interference", {"model": "native"})
         if scenario["channel"]["type"] == "trace":
             for key in ("csv", "manifest"):
                 scenario["channel"][key] = str(parent / scenario["channel"][key])
@@ -160,7 +165,16 @@ class Runner:
             env = os.environ.copy()
             env.pop("NETWORK_SIM_TRACE", None)
             env.pop("NETWORK_SIM_RADIO", None)
-            env["LD_LIBRARY_PATH"] = os.pathsep.join(build["library_paths"])
+            for key in ("INTERFERENCE", "INTERFERENCE_CSV", "CONSTANT_W", "RICIAN_K_DB", "FADING_SEED"):
+                env.pop(f"NETWORK_SIM_{key}", None)
+            interference = scenario["interference"]
+            env["NETWORK_SIM_INTERFERENCE"] = interference["model"]
+            if interference["model"] == "constant":
+                env["NETWORK_SIM_CONSTANT_W"] = str(interference["constant_w"])
+            elif interference["model"] == "rician":
+                env["NETWORK_SIM_RICIAN_K_DB"] = str(interference["k_db"])
+            observe = INTERFERENCE_METRICS.keys() & set(scenario["metrics"])
+            env[build.get("library_path_env", "LD_LIBRARY_PATH")] = os.pathsep.join(build["library_paths"])
             ned_paths = os.pathsep.join([str(path / "inputs"), *build["ned_paths"]])
             lib_args = [arg for library in build["libraries"] for arg in ("-l", library)]
             for seed in scenario["seeds"]:
@@ -169,6 +183,9 @@ class Runner:
                 attempt = path / str(seed)
                 entry = {"seed": seed, "directory": str(seed)}
                 attempts.append(entry)
+                env["NETWORK_SIM_FADING_SEED"] = str(seed)
+                if observe:
+                    env["NETWORK_SIM_INTERFERENCE_CSV"] = str(attempt / "interference.csv")
                 if scenario["channel"]["type"] == "trace":
                     env["NETWORK_SIM_TRACE"] = str(attempt / "native-gain.csv")
                     env["NETWORK_SIM_RADIO"] = str(attempt / "radio.csv")
@@ -187,7 +204,7 @@ class Runner:
                               attempt, attempt / "export.log", env, cancelled)
                 entry["unavailable_metrics"] = normalize(
                     attempt / "raw.csv", attempt / "metrics.csv", run_id, seed, scenario,
-                    attempt / "radio.csv")
+                    attempt / "radio.csv", attempt / "interference.csv")
                 entry["results_wall_s"] = time.monotonic() - started
                 if scenario["channel"]["type"] == "trace" and not (attempt / "radio.csv").stat().st_size:
                     raise RuntimeError("No radio observations from the trace adapter")

@@ -5,14 +5,14 @@ import re
 import sys
 from decimal import Decimal
 
-from .scenario import METRICS
+from .scenario import INTERFERENCE_METRICS, METRICS
 
 COLUMNS = ["run_id", "seed", "entity_id", "peer_id", "metric", "time_ns", "value", "unit"]
 # CSV-R encodes an entire recorded vector in a single field.
 csv.field_size_limit(sys.maxsize)
 
 
-def normalize(export, output, run_id, seed, scenario, radio=None):
+def normalize(export, output, run_id, seed, scenario, radio=None, interference=None):
     found = set()
     metrics = {METRICS[key][0]: (key, METRICS[key][1]) for key in scenario["metrics"]}
     with output.open("w", newline="") as target, export.open(newline="") as source:
@@ -58,4 +58,15 @@ def normalize(export, output, run_id, seed, scenario, radio=None):
                     if tx.startswith("gnb[") and rx.startswith("ue["):
                         writer.writerow([run_id, seed, entities[rx], entities[tx], "received_power", time, power, "dBm"])
                         found.add("received_power")
+        selected = INTERFERENCE_METRICS.keys() & set(scenario["metrics"])
+        if selected and interference and interference.exists():
+            cells = {f"gnb[{index}]": cell["id"] for index, cell in enumerate(scenario["cells"])}
+            ues = {f"ue[{index}]": ue["id"] for index, ue in enumerate(scenario["ues"])}
+            with interference.open(newline="") as stream:
+                for time, tx, rx, _rb_count, power, sinr in csv.reader(stream):
+                    for metric, value in (("interference_power", power), ("data_sinr", sinr)):
+                        if metric in selected:
+                            writer.writerow([run_id, seed, ues[rx], cells[tx], metric, time,
+                                             value, METRICS[metric][1]])
+                            found.add(metric)
     return sorted(set(scenario["metrics"]) - found)

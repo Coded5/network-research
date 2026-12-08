@@ -167,6 +167,86 @@ Before comparing schedulers or simulators:
 
 ### 2.8 Interference and Spectrum Allocation
 
+Start with downlink data reception. Use the selected channel model to calculate
+interference power and SINR for the target UE on each allocated resource block
+(RB). Keep Simu5G's built-in interference calculation available as a reference.
+
+| Model | Calculation | Validation case |
+|---|---|---|
+| 1. Constant interference | Use a fixed interference power per RB across the selected cases. | Reproduce the calibration case, then quantify the error as neighbor activity changes. |
+| 2. Aggregate received power | Sum the received powers of co-channel neighbors that transmit anywhere in the slot. Assume every active neighbor overlaps all of the target's RBs in that slot. | Verify the power sum with zero, one, and two active neighbors. |
+| 3. Resource overlap | Sum the received powers of neighbors transmitting on the target's RB in the same slot. | Check agreement with Model 2 at full overlap and check the affected RBs under partial overlap. |
+| 4. Resource overlap with fading | Apply normalized Rayleigh or Rician power gains to the desired and interfering links. Expose the two fading variants as separate selections. | Use matched random draws and compare SINR and outage over repeated seeds. Record the Rician K-factor and the time and frequency correlation assumptions. |
+
+Treat spectrum assignments and scheduling grants as inputs to the interference
+calculation. Use carrier, slot, and RB identifiers to match simultaneous
+co-channel transmissions. Use the serving-cell association and the link gains
+from Section 2.2 to convert per-RB transmit powers to received powers. Keep the
+power reference planes and units consistent across links. Apply each propagation
+or fading effect once, including when a supplied trace already contains it.
+Spectrum assignment and scheduling decisions stay with the modules that produce
+the grants.
+
+#### Interference and SINR equations
+
+For the target UE, let $t$ be the slot, $r$ the resource block, $s$ the
+serving cell, and $\mathcal{J}$ the set of co-channel neighbors. Let
+$P_j(t,r)$ be cell $j$'s transmit power allocated to one RB in watts and
+$g_j(t,r)$ its dimensionless power gain to the target before any fading
+added by Model 4. For the full-overlap assumption in Model 2, use the
+neighbor's configured per-RB transmit power on each target RB. Define the
+received serving power $S=P_sg_s$ and the received neighbor power
+$Q_j=P_jg_j$, with slot and RB indices omitted below. Let $N$ be receiver
+noise power in watts over one RB.
+
+Write $a_j(t,r)=1$ if neighbor $j$ transmits on RB $r$ during slot $t$,
+and $0$ otherwise. Its slot-wide activity is $A_j(t)=\max_r a_j(t,r)$.
+The resulting interference powers are
+
+$$
+\begin{aligned}
+I_1(t,r) &= I_0, \qquad I_0 \ge 0, \\
+I_2(t,r) &= \sum_{j\in\mathcal{J}} A_j(t)\,Q_j, \\
+I_3(t,r) &= \sum_{j\in\mathcal{J}} a_j(t,r)\,Q_j, \\
+I_4(t,r) &= \sum_{j\in\mathcal{J}} a_j(t,r)\,Q_j\,F_j(t,r).
+\end{aligned}
+$$
+
+Here $F_j$ is a normalized fading power gain. For independent standard
+normal draws $X_j,Y_j$ on a link, the pilot uses
+
+$$
+F_j=\frac{(X_j+\sqrt{2K})^2+Y_j^2}{2(1+K)}.
+$$
+
+Use $K=0$ for Rayleigh fading and $K=10^{6/10}$ for the pilot's Rician
+setting of 6 dB. The pilot draws independent gains for different links and
+1 ms slots, with one gain shared across the RBs of each link in a slot.
+Apply the same gain definition to the serving link $F_s$.
+
+$$
+\operatorname{SINR}_m(t,r)=\frac{S}{N+I_m(t,r)} \quad (m=1,2,3),
+\qquad
+\operatorname{SINR}_4(t,r)=\frac{S\,F_s(t,r)}{N+I_4(t,r)}.
+$$
+
+Combine signal, interference, and noise in linear units. For a single sample,
+convert the ratio to dB as $10\log_{10}(\operatorname{SINR})$.
+
+The standalone three-cell Simu5G pilot already runs all four models during
+target downlink decoding. It uses the native calculation for channel-quality
+feedback (CQI). Reuse its stationary scenario and expected results as the first
+regression fixture, then connect the receiver calculation to the configured link
+gains and spectrum grants in this repository. Validate the composition with
+known gains before using propagation traces. The ns-3 comparison currently has
+a trace-based Model 1 analysis. Receiver-side ns-3 implementations are planned
+for matched cross-framework experiments.
+
+Export interference power and target data SINR with explicit units, alongside
+decode outcomes and delivered throughput where available. Average linear SINR
+over measured target RB-time before converting to dB. Fix the outage threshold
+before running the fading cases and report the spread across seeds.
+
 ### 2.9 Core Network and Backhaul
 
 ## 3. Benchmarking and Evaluation

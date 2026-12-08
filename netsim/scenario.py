@@ -5,15 +5,23 @@ import hashlib
 import json
 import math
 import re
+import sys
 from pathlib import Path
 
 MODEL = Path(__file__).with_name("model")
+INTERFERENCE_MODELS = ("native", "constant", "aggregate", "overlap", "rayleigh", "rician")
+INTERFERENCE_METRICS = {
+    "interference_power": ("dataInterferencePower", "W/RB"),
+    "data_sinr": ("dataSinr", "dB"),
+}
+DEFAULT_INTERFERENCE_W = 7.421385111344156e-15
+DEFAULT_RICIAN_K_DB = 6.0
 METRICS = {"packets_sent": ("packetSent:count", "packet"),
            "packets_received": ("packetReceived:count", "packet"),
            "packet_delay": ("endToEndDelay:vector", "s"),
            "serving_cell": ("servingCell:vector", "cell_id"),
            "serving_sinr": ("rcvdSinrDl:vector", "dB"),
-           "received_power": ("traceReceivedPower", "dBm")}
+           "received_power": ("traceReceivedPower", "dBm"), **INTERFERENCE_METRICS}
 
 
 def digest(path):
@@ -55,6 +63,7 @@ def identifier(value):
 def resolve(scenario):
     s = fields(copy.deepcopy(scenario), {
         "traffic": {}, "association": "fixed", "channel": {"type": "builtin"},
+        "interference": {"model": "native"},
         "metrics": ["packets_sent", "packets_received", "packet_delay"],
     }, ("schema_version", "duration_ns", "seeds", "carrier", "cells", "ues"))
     integer(s["schema_version"], 1, 1)
@@ -123,6 +132,21 @@ def resolve(scenario):
         check_trace(s)
     else:
         raise ValueError("Unknown channel selection")
+    interference = s["interference"]
+    if not isinstance(interference, dict) or interference.get("model") not in INTERFERENCE_MODELS:
+        raise ValueError("Unknown interference model")
+    model = interference["model"]
+    if model == "constant":
+        interference = fields(interference, {"constant_w": DEFAULT_INTERFERENCE_W}, ("model",))
+        number(interference["constant_w"], 0, sys.float_info.max)
+    elif model == "rician":
+        interference = fields(interference, {"k_db": DEFAULT_RICIAN_K_DB}, ("model",))
+        # Keep both 2K and the normalization denominator representable as doubles.
+        max_k_db = 10 * math.log10(sys.float_info.max / 4)
+        number(interference["k_db"], -sys.float_info.max, max_k_db)
+    else:
+        interference = fields(interference, {}, ("model",))
+    s["interference"] = interference
     return s
 
 

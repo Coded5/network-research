@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "duration_ns": 1000000000,
+  "seeds": [17],
+  "carrier": {"id": "nr", "frequency_hz": 3500000000, "bandwidth_hz": 19080000},
+  "cells": [
+    {"id": "serving", "position_m": [500, 500, 25]},
+    {"id": "neighbor1", "position_m": [250, 1000, 25]},
+    {"id": "neighbor2", "position_m": [750, 1000, 25]}
+  ],
+  "ues": [
+    {"id": "target", "position_m": [500, 750, 1.5], "serving_cell": "serving"},
+    {"id": "neighborUe1", "position_m": [250, 950, 1.5], "serving_cell": "neighbor1"},
+    {"id": "neighborUe2", "position_m": [750, 950, 1.5], "serving_cell": "neighbor2"}
+  ],
+  "traffic": {"packet_bytes": 1250, "interval_ns": 1000000},
+  "interference": {"model": "overlap"},
+  "metrics": ["packets_sent", "packets_received", "interference_power", "data_sinr"]
+}

@@ -4,7 +4,25 @@ The batch runner compiles schema-v1 JSON into an OMNeT++ configuration. The refe
 
 ## Build and run
 
-Use Linux with GCC 15 and Python 3.11 or newer. The first `make cpp` or `make build` downloads the pinned Git tags into `build/deps/` and later builds reuse those checkouts. Set `OMNETPP_ROOT`, `INET_ROOT`, or `SIMU5G_ROOT` to use an existing writable checkout at `omnetpp-6.1.0`, `v4.5.4`, or `v1.3.0` respectively. Install OMNeT++'s system prerequisites before building. The build initializes headless OMNeT++ defaults and applies a Flex buffer-type compatibility fix to the pinned OMNeT++ source. It runs the upstream standalone downlink example before installing the maintained attenuation hook into the Simu5G checkout and rebuilding it. The generated manifest points to the compiled release dependencies. Use build checkouts dedicated to this project. [Simu5G release notes](https://github.com/Unipisa/Simu5G/blob/v1.3.0/WHATSNEW.md)
+Build natively on macOS with Apple Clang or on Linux with GCC 15. Use Python
+3.11 or newer. On macOS, install the Xcode Command Line Tools and the Homebrew
+build dependencies:
+
+```sh
+xcode-select --install  # if the Command Line Tools are missing
+brew install make cmake bison flex pkgconf
+```
+
+The first `make cpp` downloads the pinned OMNeT++ 6.1.0, INET 4.5.4, and
+Simu5G 1.3.0 releases into `build/deps/`. Install the OMNeT++ system
+prerequisites on Linux. For custom dependency locations, set
+`NETWORK_SIM_DEPS_DIR` or point `OMNETPP_ROOT`, `INET_ROOT`, and `SIMU5G_ROOT`
+to dedicated writable checkouts at the pinned tags. Use dependency paths
+without spaces.
+
+The build checks the upstream downlink example, installs the project's
+propagation and interference hooks, and writes a platform-specific build
+manifest. [OMNeT++ installation guide for 6.1.0](https://github.com/omnetpp/omnetpp/blob/omnetpp-6.1.0/INSTALL.md)
 
 ```sh
 make build
@@ -40,7 +58,8 @@ Local tests cover the runner lifecycle with simulated subprocesses, stable IDs a
 
 ## Local GUI
 
-Run `python -m netsim.cli gui` from the project directory and open
+Run `make gui` after `make python`, or run `python -m netsim.cli gui`
+from the project directory, and open
 `http://127.0.0.1:8765`. The builder opens the reference scenario. Drag a cell
 or UE on the map, or edit its coordinates and other parameters in the inspector.
 Import and export schema-v1 JSON. Prepared trace paths are relative to the
@@ -62,3 +81,51 @@ python -m netsim.cli run scenarios/corridor-crossing.json
 One UE walks from the west cell to the east cell at 5 m/s while a stationary
 UE in each cell carries downlink traffic. In replay, select the moving UE's
 packet delay or serving SINR series and watch the association line change cells.
+
+## Downlink interference models
+
+Select **Downlink interference** in the GUI, or set the top-level
+`interference` object in scenario JSON. Omit it to use the native model.
+
+| `model` | Calculation | Optional parameter |
+|---|---|---|
+| `native` | Simu5G built-in interference | |
+| `constant` | Fixed interference in watts per resource block | `constant_w`, defaults to `7.421385111344156e-15` W/RB |
+| `aggregate` | An active neighbor contributes on every target RB in the slot | |
+| `overlap` | A neighbor contributes where its previous-slot allocation overlaps the target RB | |
+| `rayleigh` | Resource overlap with normalized Rayleigh fading | |
+| `rician` | Resource overlap with normalized Rician fading | `k_db`, defaults to `6.0` dB |
+
+Rebuild with `make cpp` to install the interference hook into the pinned
+Simu5G 1.3.0 checkout. Run the example from the project root:
+
+```sh
+python -m netsim.cli run scenarios/interference-pilot.json
+```
+
+The selection applies to downlink data decoding for all UEs in the scenario.
+Simu5G handles channel-quality feedback and uplink with its native interference
+calculation. Explicit neighbor models use the configured propagation provider,
+with a slot-wide gain per link in the fading variants. Fading uses paired draws
+across variants for the same seed, link and 1 ms slot.
+
+Request `interference_power` and `data_sinr` to export a row per reception
+calculation in `metrics.csv`. Interference power is the arithmetic mean in
+W/RB over the allocated RBs. Data SINR averages linear ratios over those RBs
+before conversion to dB. Each seed's raw `interference.csv` also contains the
+allocated RB count for weighting across samples.
+
+
+During replay, the map labels each UE with its latest recorded interference
+power at or before the selected time. A pink ring marks a positive value.
+The result summary reports the number of reception samples with interference
+and the peak mean power per allocated RB. Enable `interference_power` under
+Recorded metrics before running to collect these observations. The
+`interference_power` series shows their exact simulation timestamps.
+
+The initial reference scenario supplies traffic to one UE. To generate
+neighboring-cell data interference under fixed association, assign another
+traffic-receiving UE to the neighboring cell, or import
+`scenarios/interference-pilot.json`. With handover enabled, serving cells can
+change during the run. A nonzero fixed Model 1 value applies even when neighbors
+are silent.
