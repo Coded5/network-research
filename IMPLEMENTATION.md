@@ -91,6 +91,74 @@ Record per-cell received power and serving-cell SINR with distinct metric names.
 
 ### 2.4 User Traffic
 
+Model eMBB, URLLC and mMTC as UDP application traffic profiles, using configuration and Python only. Profiles do not give any class radio priority, shorter slots or reserved resources.
+
+#### 2.4.1 Traffic profiles
+
+Baseline values are the week 2 test workloads, not 3GPP traffic models. mMTC changes from downlink to uplink to reflect sensor reporting.
+
+| Parameter | eMBB | URLLC | mMTC |
+|---|---|---|---|
+| Direction | Downlink | Downlink | Uplink (week 2 run: downlink) |
+| Payload | 1400 B | 32 B | 100 B |
+| Mean interval per UE | 20 ms | 1 ms | 2 s |
+| Payload rate per UE | 560 kbit/s | 256 kbit/s | 400 bit/s |
+| Baseline arrivals | Periodic | Periodic | Periodic, random phase |
+| Variant | Poisson; 1.12 ms interval (10 Mbit/s) for high load | Poisson | Poisson |
+| Primary metrics | Goodput, 5th percentile UE throughput | Share of packets delivered within deadline, delay percentiles | Delivery ratio, 99th percentile delay |
+
+ITU-R M.2410 targets: user plane latency 4 ms (eMBB) and 1 ms (URLLC); URLLC reliability 1 − 10⁻⁵ for 32 B within 1 ms; mMTC density 1,000,000 devices/km². These are radio interface requirements, so simulated application delay cannot show IMT-2020 compliance.
+
+#### 2.4.2 Scenario schema and validation
+
+The scenario lists traffic groups. The compiler expands them into per-UE applications and sinks with a unique port per flow.
+
+```
+name, ue_count, direction, payload_bytes, arrival, interval_s, start_s, stop_s, deadline_s
+```
+
+arrival is periodic or poisson; deadline_s is optional and used only in result processing. Reject non-positive sizes or intervals, stop_s ≤ start_s, duplicate ports and group counts that do not sum to the UE total. Save the per-UE assignment so ns-3 and OMNeT++ use the same mapping.
+
+#### 2.4.3 OMNeT++ and Simu5G mapping
+
+INET UdpBasicApp sends and UdpSink receives: server to UE for downlink, UE to server for uplink. Example URLLC flow (untested):
+
+```
+*.server.app[0].typename = "UdpBasicApp"
+*.server.app[0].destAddresses = "ue[0]"
+*.server.app[0].destPort = 5000
+*.server.app[0].messageLength = 32B
+*.server.app[0].sendInterval = 1ms      # Poisson: exponential(1ms)
+*.server.app[0].startTime = uniform(0s, 1ms)
+*.ue[0].app[0].typename = "UdpSink"
+*.ue[0].app[0].localPort = 5000
+```
+
+Spread start offsets over one interval, give traffic its own random number stream, and check parameter names against the pinned INET release.
+
+#### 2.4.4 UE mix and offered load
+
+eMBB and URLLC each get max(2, floor(N/20)) UEs; mMTC gets the rest. Application load without headers:
+
+| N | eMBB / URLLC / mMTC UEs | eMBB | URLLC | mMTC |
+|---|---|---|---|---|
+| 10 | 2 / 2 / 6 | 1.12 Mbit/s | 0.51 Mbit/s | 2.4 kbit/s |
+| 100 | 5 / 5 / 90 | 2.8 Mbit/s | 1.28 Mbit/s | 36 kbit/s |
+| 200 | 10 / 10 / 180 | 5.6 Mbit/s | 2.56 Mbit/s | 72 kbit/s |
+| 500 | 25 / 25 / 450 | 14 Mbit/s | 6.4 Mbit/s | 180 kbit/s |
+
+Estimate: N = 500 offers 20.4 Mbit/s downlink on about 9 MHz (2.3 bit/s/Hz), so treat it as an overload test. UDP/IPv4 headers add 28 B per packet.
+
+#### 2.4.5 Measurement and acceptance checks
+
+Per flow, record packets and bytes sent and received, and each packet’s delay. Aggregate per class after warm-up and let packets drain after sources stop. Success ratio = packets received within deadline_s / packets sent. Showing a failure rate below 10⁻⁵ at 95% confidence takes about 300,000 independent packets with zero failures.
+
+Before comparing schedulers or simulators:
+
+1. Run one UE per class on a good channel; check packet size, count and interval.
+2. Explain the constant 16.7% URLLC loss in the week 2 OMNeT++ run by comparing counts at application, PDCP, RLC and MAC. Until then, loss and delay results are unreliable.
+3. Repeat over several seeds and report the spread (week 2 used single runs).
+
 ### 2.5 Mobility
 
 ### 2.6 Handover
