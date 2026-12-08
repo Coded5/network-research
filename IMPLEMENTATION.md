@@ -89,6 +89,98 @@ Record per-cell received power and serving-cell SINR with distinct metric names.
 
 ### 2.3 Cell Topology
 
+Define cell deployments as reproducible, parameterized layouts of gNBs that compile into the same schema-v1 `cells` list and OMNeT++/Simu5G configuration used by the batch runner. Support three workflows through both Python/CLI and the local GUI: selecting a pre-made geometric or realistic topology template, customizing a generated template, or building a topology from scratch by dragging and dropping cell towers on the map.
+
+#### 2.3.1 Cell classes and radio defaults
+
+Model heterogeneous deployments by assigning each gNB a `cell_class` that supplies default height, transmit power, and antenna gain while allowing per-cell overrides.
+
+| `cell_class` | Deployment tier | Default `tx_power_dbm` | Default height (`z` in `position_m`) | Default `antenna_gain_dbi` | Typical ISD / radius |
+|---|---|---|---|---|---|
+| `macro` | Wide-area outdoor tower / rooftop | 46 dBm | 25 m | 15 dBi | 500 m – 1732 m |
+| `micro` | Urban street-level / lamppost | 33 dBm | 10 m | 5 dBi | 100 m – 300 m |
+| `pico` | Outdoor hotspot / large indoor venue | 24 dBm | 6 m | 2 dBi | 40 m – 100 m |
+| `femto` | Indoor office / residential small cell | 20 dBm | 3 m | 0 dBi | 10 m – 30 m |
+
+All cells default to omnidirectional horizontal patterns initially; directional 3-sector macro sites can be added later as three co-located cells with explicit azimuth/beamwidth fields. When `channel.type` is `"trace"`, disable built-in antenna gains on the trace-backed path if the trace already includes endpoint antenna patterns (Section 2.2.3).
+
+#### 2.3.2 Pre-made topology templates
+
+Provide a Python template registry (`netsim/topology.py`) that expands a template ID and parameter dictionary into concrete `cells`, optional `x2_links`, and optional 2D `layout` overlays (roads and building footprints) for map visualization and alignment with Sionna RT scenes.
+
+| Template ID | Category | Description | Key parameters |
+|---|---|---|---|
+| `two-cell-line` | Simple geometric | Two cells placed along an axis (generalizes the reference corridor). | `spacing_m`, `cell_class`, `origin_m`, `angle_deg` |
+| `triangle-3` | Simple geometric | Three cells spaced evenly at the vertices of an equilateral triangle. | `isd_m`, `cell_class`, `center_m`, `rotation_deg` |
+| `hex-7` | Simple geometric | One center cell surrounded by a 6-cell hexagonal ring (classic 1-tier cellular grid). | `isd_m`, `cell_class`, `center_m` |
+| `grid` | Simple geometric | Regular $R \times C$ rectangular lattice of cells for scale sweeps. | `rows`, `cols`, `spacing_x_m`, `spacing_y_m`, `cell_class` |
+| `highway-roadside` | Realistic / road | Cells placed along a road polyline (single-sided or staggered alternating sides) with realistic setback from the lane centerline. | `road_length_m`, `spacing_m`, `setback_m`, `staggered`, `cell_class` (`macro` or `micro`) |
+| `urban-street-hetnet` | Realistic / urban | Manhattan-style building blocks with rooftop `macro` coverage and street-intersection `micro` small cells placed around building perimeters. | `block_size_m`, `street_width_m`, `blocks_x`, `blocks_y`, `include_micro` |
+| `indoor-office` | Realistic / indoor | Multi-room or corridor floorplan with ceiling-mounted `femto` or `pico` cells aligned to an optional Mitsuba/Sionna XML scene (such as `scenarios/corridor.xml`). | `length_m`, `width_m`, `cell_count`, `cell_class` (`femto` or `pico`) |
+
+Templates are pure deterministic generators: once instantiated, they write explicit cell coordinates and parameters into the scenario JSON so runs remain self-contained and reproducible even if template defaults change later.
+
+#### 2.3.3 Scenario schema and validation
+
+Extend each entry in `cells` with optional radio-tier fields while keeping backward compatibility with existing schema-v1 scenarios (which omit them and inherit the existing Simu5G defaults):
+
+```json
+{
+  "id": "macro-0",
+  "cell_class": "macro",
+  "position_m": [250, 250, 25],
+  "tx_power_dbm": 46,
+  "antenna_gain_dbi": 15
+}
+```
+
+Add two optional top-level fields:
+
+- `topology`: metadata recording how the layout was created (`"template": "<id>" | "custom"`, resolved template `params`, and optional `layout` geometry such as `roads` polylines and `buildings` rectangles for GUI rendering and scene verification).
+- `x2_links`: optional explicit list of `[cell_a, cell_b]` pairs defining X2 handover neighbors. When omitted and `association` is `"handover"`, derive neighbors automatically (all pairs for $\le 2$ cells, or nearest-neighbor / distance-threshold graph for $> 2$ cells).
+
+Validation rules in `scenario.py`:
+
+- Reject unknown `cell_class` values, non-finite or out-of-range `tx_power_dbm` (e.g., `-10` to `60` dBm), out-of-range `antenna_gain_dbi` (`-10` to `30` dBi), and negative cell heights (`z < 0`).
+- Reject duplicate cell IDs, coincident cells with zero 3D separation, and `x2_links` referencing unknown cell IDs, self-loops, or duplicate undirected edges.
+- Lift the current 2-cell restriction on `"association": "handover"` once multi-cell X2 wiring is enabled, requiring at least two cells and at least one X2 link (explicit or derived).
+
+#### 2.3.4 OMNeT++ and Simu5G mapping
+
+Keep `Reference.ned` as the primary topology template for flat gNB arrays and update the compiler (`scenario.py`) to emit per-cell radio parameters and general X2 peerings:
+
+- **Per-cell power and antenna gain:** For each cell `i` with explicit or class-derived parameters, emit per-gNB INI overrides (checking exact parameter names against pinned Simu5G 1.3.0):
+  ```ini
+  *.gnb[0].cellularNic.phy.txPower = 46dBm
+  *.gnb[0].cellularNic.channelModel[0].antennGainEnB = 15dBi
+  ```
+  Use the micro/small-cell parameter mapping where applicable, and override antenna gain to `0dBi` when `channel.type == "trace"`.
+- **Multi-cell X2 neighbor links:** Replace the current hardcoded 2-cell `gnb[0] <-> gnb[1]` X2 configuration in `scenario.py` with per-edge X2 app generation from the resolved `x2_links` graph, assigning each gNB `numX2Apps` equal to its neighbor degree and matching `connectAddress` to the corresponding `x2ppp<k>` gate index in `Reference.ned`.
+- **Custom NED generation:** Only generate a per-run NED file when a topology requires structural features that `Reference.ned` cannot express (for example, sparse X2 graphs where a full mesh would exceed memory/gate budgets at high cell counts).
+
+#### 2.3.5 GUI template picker and custom topology editor
+
+Extend the local GUI (`netsim/gui.py` and `netsim/gui_assets/`) so users can switch seamlessly between pre-made templates and freeform custom editing:
+
+1. **Template selector & generator API:**
+   - Expose `GET /api/templates` (returning template metadata, descriptions, and default parameter schemas) and `POST /api/templates/<id>/generate` (returning the generated `cells`, `x2_links`, and `layout` overlays).
+   - Add a **Topology template** panel in the inspector where the user selects a preset (`two-cell-line`, `triangle-3`, `hex-7`, `highway-roadside`, `urban-street-hetnet`, `indoor-office`, etc.), adjusts its parameters (such as ISD, cell class, or block count), and applies it to the current draft. Applying a template preserves valid UEs or reassigns affected UEs to the nearest cell.
+2. **Drag-and-drop custom builder:**
+   - Add a cell-tower palette (`Macro`, `Micro`, `Pico`, `Femto`) so users can drag a new tower directly from the palette onto the XY canvas (or click to place) with class-appropriate defaults.
+   - Support dragging existing cell towers on the canvas to reposition them in XY (updating `position_m[0..1]` live in the inspector), while keeping Z height, `cell_class`, `tx_power_dbm`, `antenna_gain_dbi`, and X2 neighbor toggles editable in the inspector. Modifying a template-generated layout marks `topology.template` as `"custom"` (retaining the layout overlays if desired).
+   - Keep other draggable components (UE waypoints/routes, traffic endpoints, obstacles) scoped to their respective sections so the map canvas uses a unified selection/drag model without coupling topology logic to mobility or traffic.
+3. **Visual differentiation on the map canvas:**
+   - Render distinct marker shapes/sizes/colors per `cell_class` (e.g., large triangle/tower for `macro`, medium square for `micro`, small diamond for `pico`, dot/circle for `femto`), with optional toggleable nominal coverage rings scaled by cell class/power.
+   - Draw `layout` overlays (roads as shaded corridors, buildings as outlined polygons) beneath nodes, and draw `x2_links` as dashed edges between connected gNBs when handover is enabled.
+
+#### 2.3.6 Verification and acceptance checks
+
+1. **Template geometry fixture:** Verify exact vertex coordinates and pairwise inter-site distances for `triangle-3` (all three pairs equal `isd_m` within floating-point tolerance), `hex-7` (center-to-ring and adjacent-ring distances equal `isd_m`), and `highway-roadside` (setback and along-road spacing).
+2. **Cell-class and INI compilation check:** Verify that a mixed macro/micro/femto scenario compiles the expected per-gNB `txPower`, `initialZ`, and antenna gain INI lines, and that switching to `channel.type = "trace"` zeroes built-in antenna gains.
+3. **Multi-cell X2 reachability check:** Run a 3-cell `triangle-3` handover scenario and confirm all X2 peers initialize without errors, packets are delivered, and a UE traversing between cells records expected `serving_cell` transitions.
+4. **GUI round-trip test:** Add HTTP/unit tests in `tests/test_gui.py` confirming `/api/templates` lists all presets, `/api/templates/<id>/generate` produces scenarios that pass `runner.validate()`, and custom cell edits preserve schema-v1 validity.
+5. **Scale sweep:** Sweep `grid` cell counts (e.g., 4, 9, 16, 25 cells) and record compilation time, OMNeT++ initialization time, and peak memory per Section 3.2.
+
 ### 2.4 User Traffic
 
 Model eMBB, URLLC and mMTC as UDP application traffic profiles, using configuration and Python only. Profiles do not give any class radio priority, shorter slots or reserved resources.

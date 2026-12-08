@@ -92,8 +92,8 @@
     {"id": "urllc6-8", "position_m": [1105.4, 387.8, 1.5], "serving_cell": "site6"},
     {"id": "urllc6-9", "position_m": [1245.8, 526.7, 1.5], "serving_cell": "site6"}
   ],
-  "traffic": [
-    {"name": "embb", "profile": "embb", "ue_count": 7, "arrival": "full_buffer", "direction": "uplink"},
-    {"name": "urllc", "profile": "urllc", "ue_count": 70, "stop_ns": 5000000000, "direction": "uplink", "packet_bytes": 32, "interval_ns": 100000000}
+  "traffic_groups": [
+    {"name": "embb", "ue_count": 7, "direction": "uplink", "payload_bytes": 1400, "arrival": "full_buffer", "start_s": 0.1, "stop_s": 5.5},
+    {"name": "urllc", "ue_count": 70, "direction": "uplink", "payload_bytes": 32, "arrival": "poisson", "interval_s": 0.1, "start_s": 0.1, "stop_s": 5.0, "deadline_s": 0.001}
   ]
 }

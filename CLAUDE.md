@@ -43,9 +43,8 @@ The run directory is the only shared state. `status` and `cancel` work from anot
 ### Cross-file contracts
 
 - **Entity indexing.** Position in the scenario's `cells` and `ues` lists determines `gnb[i]` and `ue[i]`. Simu5G cell IDs are `i + 1`. `scenario.ini`, `native_input.py` and `results.py` each depend on this mapping to translate to and from stable IDs.
-- **Traffic.** `resolve_traffic` turns `traffic` (one object or a list of groups) into a list of groups that claim UEs in list order; `flows` expands it to UDP flows, two per UE for `both`. A flow's position is its server app index, which differs from the UE index after a `both` group. Direction decides which end is the sender, so `ini` and `normalize` must agree on it. Code that adds UEs to a resolved scenario must also raise a group's `ue_count`. Groups live outside `ues` so that editing traffic does not invalidate gain traces.
-- **Arrival default.** Poisson, except that a single `traffic` object without a `profile` stays periodic to preserve older scenarios.
-- **Random streams.** If any group has random timing, all traffic apps use RNG 1. Fixed-timing scenarios must stay on the single default RNG: `UdpBasicApp` draws a number per packet, so moving it changes their results.
+- **Traffic.** `traffic.expand` turns `traffic_groups`, or the legacy `traffic` object, into UDP flows, two per UE for `both`. A flow's position is its server app index, which differs from the UE index after a `both` group. Use `traffic.endpoints` to find the sending and receiving modules. Groups claim UEs in list order, so code that adds UEs must also raise a group's `ue_count`. Groups live outside `ues` so that editing traffic does not invalidate gain traces.
+- **Random streams.** With `traffic_groups`, each flow's sender has its own RNG. Legacy `traffic` scenarios must stay on the single default RNG: `UdpBasicApp` draws a number per packet, so moving it changes their results.
 - **Metrics.** `METRICS` in `scenario.py` maps public names to OMNeT++ statistic names and units. A new metric may also need recording enabled in `ini` and a module filter in `normalize`, since the same statistic name is emitted by several modules. Three metrics bypass the OMNeT++ export and come from CSVs written by the native hooks: `received_power` from `radio.csv` (trace channel only), and `interference_power` and `data_sinr` from `interference.csv`.
 - **Time and units.** Time is integer simulation nanoseconds, and field names carry units (`_ns`, `_hz`, `_m`, `_mps`).
 - **GUI reference.** `netsim/gui_assets/reference.json` is a copy of `scenarios/reference.json`; keep them identical.
@@ -72,4 +71,4 @@ The hooks are not a separate library. `scripts/patch_simu5g.py` text-patches `Lt
 
 ## Project status
 
-`IMPLEMENTATION.md` is the design plan, not a description of current code. For example, its cppyy adapter and traffic warm-up window are not implemented, and several sections are empty headings. The "Verification status" section of `README.md` lists what has been validated and what is pending.
+`IMPLEMENTATION.md` is the design plan, not a description of current code. For example, its cppyy adapter and cell topology templates are not implemented, and several sections are empty headings. The "Verification status" section of `README.md` lists what has been validated and what is pending.

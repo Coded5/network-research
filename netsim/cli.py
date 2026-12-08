@@ -36,6 +36,12 @@ def main():
     sub.add_parser("gui").add_argument("--port", type=int, default=8765)
     for name in ("validate", "run", "trace", "benchmark"):
         sub.add_parser(name).add_argument("scenario")
+    profile = sub.add_parser("traffic-scenario")
+    profile.add_argument("scenario")
+    profile.add_argument("output", type=Path)
+    profile.add_argument("--ues", type=int, default=10)
+    profile.add_argument("--arrival", choices=["periodic", "poisson"], default="poisson")
+    profile.add_argument("--high-load", action="store_true")
     trace = sub.choices["trace"]
     trace.add_argument("output", type=Path)
     trace.add_argument("--scene", type=Path)
@@ -50,6 +56,12 @@ def main():
         sub.add_parser(name).add_argument("run_id")
     args = parser.parse_args()
     try:
+        if args.command == "traffic-scenario":
+            from .traffic import profile_scenario
+            scenario = resolve(profile_scenario(load(args.scenario), args.ues,
+                                                arrival=args.arrival, high_load=args.high_load))
+            args.output.write_text(canonical(scenario))
+            return 0
         if args.command == "validate":
             print(canonical(resolve(load(args.scenario))), end="")
             return 0

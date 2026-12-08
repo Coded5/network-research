@@ -1,6 +1,6 @@
 const by = id => document.getElementById(id);
 const map = by("map"), chart = by("chart");
-let draft, metricNames, interferenceModels, interferenceDefaults, trafficProfiles, arrivals, selected, frame, drag, run, rows = [], clock = 0;
+let draft, metricNames, interferenceModels, interferenceDefaults, trafficOptions, selected, frame, drag, run, rows = [], clock = 0;
 let playing = false, last = 0, generation = 0;
 
 async function api(path, body) {
@@ -53,60 +53,67 @@ function field(parent, title, object, key, choices, redraw = draw) {
     return input;
 }
 // Groups claim UEs in list order.
-const groupOf = (traffic, index) => traffic.find(group => (index -= group.ue_count) < 0);
-function checkbox(parent, title, checked, change) {
-    const input = element("input", "", element("label", title, parent));
-    input.type = "checkbox";
-    input.checked = checked;
-    input.onchange = () => change(input.checked);
-}
+const groupOf = (groups, index) => groups.find(group => (index -= group.ue_count) < 0);
 function renderTraffic(root, open) {
     const panel = section(root, "Traffic", open);
     panel.id = "traffic";
     const refresh = () => { renderEditor(); draw(); };
+    const groups = draft.traffic_groups;
+    if (!groups) {
+        for (const key of Object.keys(draft.traffic)) field(panel, key.replaceAll("_", " "), draft.traffic, key);
+        element("button", "Use traffic groups", panel).onclick = () => {
+            const t = draft.traffic;
+            draft.traffic_groups = [{name: "default", ue_count: draft.ues.length, direction: "downlink",
+                payload_bytes: t.packet_bytes, arrival: "poisson", interval_s: t.interval_ns / 1e9,
+                start_s: t.start_ns / 1e9, stop_s: t.stop_ns / 1e9}];
+            refresh();
+        };
+        return;
+    }
     let first = 0;
-    draft.traffic.forEach((group, index) => {
+    groups.forEach((group, index) => {
         const box = element("fieldset", "", panel);
         element("legend", group.name, box);
         const members = draft.ues.slice(first, first += group.ue_count || 0).map(ue => ue.id);
         element("p", "UEs: " + (members.join(", ") || "none"), box);
         field(box, "Name", group, "name").onchange = refresh;
-        field(box, "Profile", group, "profile", Object.keys(trafficProfiles), () => {
-            // Custom keeps the current values as a starting point.
-            if (group.profile !== "custom") Object.assign(group, trafficProfiles[group.profile]);
+        const preset = {name: ""};
+        field(box, "Apply preset", preset, "name", ["", ...Object.keys(trafficOptions.profiles)], () => {
+            delete group.deadline_s;
+            Object.assign(group, trafficOptions.profiles[preset.name]);
             refresh();
         });
         field(box, "Number of UEs", group, "ue_count").onchange = refresh;
-        field(box, "Direction", group, "direction", ["downlink", "uplink", "both"]);
-        field(box, "Arrivals", group, "arrival", arrivals, refresh);
-        field(box, "Packet size (bytes)", group, "packet_bytes");
-        const usesInterval = ["periodic", "poisson"].includes(group.arrival);
-        if (usesInterval) field(box, "Mean interval (ns)", group, "interval_ns");
-        field(box, "Start (ns)", group, "start_ns");
-        field(box, "Stop (ns)", group, "stop_ns");
-        // An empty number input becomes null in JSON, which means no deadline.
-        field(box, "Deadline (ns, optional)", group, "deadline_ns").type = "number";
-        if (usesInterval) checkbox(box, "Random start within one interval", group.random_phase,
-            checked => { group.random_phase = checked; });
-        if (draft.traffic.length > 1) element("button", "Remove group", box).onclick = () => {
-            draft.traffic.splice(index, 1);
-            draft.traffic[Math.max(0, index - 1)].ue_count += group.ue_count;
+        field(box, "Direction", group, "direction", trafficOptions.directions);
+        field(box, "Arrivals", group, "arrival", trafficOptions.arrivals, () => {
+            if (trafficOptions.interval_arrivals.includes(group.arrival)) group.interval_s ??= 0.02;
+            refresh();
+        });
+        field(box, "Payload (bytes)", group, "payload_bytes");
+        if (trafficOptions.interval_arrivals.includes(group.arrival)) field(box, "Mean interval (s)", group, "interval_s");
+        field(box, "Start (s)", group, "start_s");
+        field(box, "Stop (s)", group, "stop_s");
+        const deadline = {value: group.deadline_s};
+        field(box, "Deadline (s, optional)", deadline, "value", null, () => {
+            if (Number.isFinite(deadline.value)) group.deadline_s = deadline.value;
+            else delete group.deadline_s;
+        }).type = "number";
+        if (groups.length > 1) element("button", "Remove group", box).onclick = () => {
+            groups.splice(index, 1);
+            groups[Math.max(0, index - 1)].ue_count += group.ue_count;
             refresh();
         };
     });
     element("button", "Add traffic group", panel).onclick = () => {
-        const donor = draft.traffic.findLast(group => group.ue_count > 1);
+        const donor = groups.findLast(group => group.ue_count > 1);
         if (!donor) {
             by("notice").textContent = "Each group needs a UE. Add a UE first.";
             return;
         }
         donor.ue_count--;
         let i = 1;
-        while (draft.traffic.some(group => group.name === "group" + i)) i++;
-        const {start_ns, stop_ns} = draft.traffic.at(-1);
-        const custom = trafficProfiles.custom;
-        draft.traffic.push({...custom, interval_ns: Math.min(custom.interval_ns, draft.duration_ns),
-            profile: "custom", name: "group" + i, ue_count: 1, start_ns, stop_ns});
+        while (groups.some(group => group.name === "group" + i)) i++;
+        groups.push({...groups.at(-1), name: "group" + i, ue_count: 1});
         refresh();
     };
 }
@@ -151,9 +158,9 @@ function renderEditor() {
                 if (!list.some(c => c !== node && c.id === replacement)) return;
                 dependents.forEach(ue => ue.serving_cell = replacement);
             }
-            if (list === draft.ues) {
-                const group = groupOf(draft.traffic, list.indexOf(node));
-                if (group && !--group.ue_count) draft.traffic.splice(draft.traffic.indexOf(group), 1);
+            if (list === draft.ues && draft.traffic_groups) {
+                const groups = draft.traffic_groups, group = groupOf(groups, list.indexOf(node));
+                if (group && !--group.ue_count) groups.splice(groups.indexOf(group), 1);
             }
             list.splice(list.indexOf(node), 1);
             renderEditor();
@@ -161,6 +168,7 @@ function renderEditor() {
         };
     }
     const sim = section(root, "Simulation");
+    field(sim, "Warm-up (s)", draft, "warmup_s");
     field(sim, "Duration (ns)", draft, "duration_ns");
     const seed = {list: draft.seeds.join(", ")};
     field(sim, "Seeds (comma separated)", seed, "list", null, () => {
@@ -198,9 +206,12 @@ function renderEditor() {
     }
     const metrics = section(root, "Recorded metrics");
     for (const key of metricNames) {
-        checkbox(metrics, key.replaceAll("_", " "), draft.metrics.includes(key), checked => {
-            draft.metrics = checked ? [...draft.metrics, key] : draft.metrics.filter(m => m !== key);
-        });
+        const checkbox = element("input", "", element("label", key.replaceAll("_", " "), metrics));
+        checkbox.type = "checkbox";
+        checkbox.checked = draft.metrics.includes(key);
+        checkbox.onchange = () => {
+            draft.metrics = checkbox.checked ? [...draft.metrics, key] : draft.metrics.filter(m => m !== key);
+        };
     }
 }
 function surface(canvas) {
@@ -264,8 +275,7 @@ function draw() {
             else ctx.arc(x, y, 6, 0, Math.PI * 2);
             ctx.fill();
             if (!run && node === selected) { ctx.strokeStyle = "#fff"; ctx.stroke(); }
-            // Runs made before traffic groups existed store a single object.
-            const group = !cell && scenario.traffic.length > 1 && groupOf(scenario.traffic, index);
+            const group = !cell && scenario.traffic_groups && groupOf(scenario.traffic_groups, index);
             ctx.fillText(group ? `${node.id} (${group.name})` : node.id, x + 10, y - 8);
         }
     }
@@ -330,7 +340,7 @@ function addNode(cell) {
     const node = {id: prefix + i, position_m: [x + 8, y + 8, z]};
     if (!cell) Object.assign(node, {velocity_mps: [0, 0, 0], serving_cell: draft.cells[0].id});
     list.push(node);
-    if (!cell) draft.traffic.at(-1).ue_count++;
+    if (!cell && draft.traffic_groups) draft.traffic_groups.at(-1).ue_count++;
     selected = node;
     renderEditor(); draw();
 }
@@ -397,7 +407,7 @@ function showTraffic(groups) {
         const row = element("tr", "", body);
         element("th", `${group.name} ${group.direction}`, row).scope = "row";
         for (const text of [
-            `${group.packets_received ?? "–"}/${group.packets_sent ?? "–"} (${show(group.delivery_ratio, 100, 1, "%")})`,
+            `${group.packets_received}/${group.packets_sent} (${show(group.delivery_ratio, 100, 1, "%")})`,
             show(group.goodput_bps, 1e-3, 1, " kbit/s"),
             `${show(group.delay_p50_s, 1e3, 2, "")} / ${show(group.delay_p99_s, 1e3, 2, " ms")}`,
             show(group.deadline_success_ratio, 100, 1, "%")]) element("td", text, row);
@@ -424,7 +434,7 @@ async function readSeed() {
         };
         const sent = total("packets_sent"), received = total("packets_received");
         // Full-buffer sources overflow their queue by design.
-        const saturated = Array.isArray(run.scenario.traffic) && run.scenario.traffic.some(g => g.arrival === "full_buffer");
+        const saturated = run.scenario.traffic_groups?.some(group => group.arrival === "full_buffer");
         const ratio = saturated ? "not meaningful with full-buffer traffic" : sent && received !== null ? (received / sent * 100).toFixed(1) + "%" : "Unavailable";
         element("p", `Sent ${sent ?? "unavailable"} · Received ${received ?? "unavailable"} · Delivery ${ratio}`, by("summary"));
         const attempt = run.result?.attempts.find(a => String(a.seed) === seed);
@@ -478,8 +488,7 @@ async function start() {
     draft = reference.scenario;
     interferenceModels = reference.interference_models;
     interferenceDefaults = reference.interference_defaults;
-    trafficProfiles = reference.traffic_profiles;
-    arrivals = reference.arrivals;
+    trafficOptions = reference.traffic;
     metricNames = reference.metrics;
     renderEditor(); draw();
     await refreshHistory();
@@ -514,9 +523,12 @@ action("import", () => by("file").click());
 by("file").onchange = async () => {
     try {
         const data = JSON.parse(await by("file").files[0].text());
-        const {traffic} = await api("/api/validate", data);
+        await api("/api/validate", data);
         const defaults = (await api("/api/reference")).scenario;
-        draft = {...defaults, ...data, traffic};
+        draft = {...defaults, ...data,
+            traffic: {packet_bytes: 512, interval_ns: Math.min(20000000, data.duration_ns),
+                start_ns: Math.min(100000000, Math.floor(data.duration_ns / 2)),
+                stop_ns: data.duration_ns, ...data.traffic}};
         draft.ues = draft.ues.map(ue => ({velocity_mps: [0, 0, 0], ...ue}));
         if (draft.channel.type === "trace") draft.channel = {no_path_floor_db: -300, ...draft.channel};
         const parameters = {constant: "constant_w", rician: "k_db"};

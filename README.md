@@ -130,55 +130,55 @@ traffic-receiving UE to the neighboring cell, or import
 change during the run. A nonzero fixed Model 1 value applies even when neighbors
 are silent.
 
-## User traffic
+### Mixed UDP traffic profiles
 
-Set `traffic` to a list of groups to mix traffic classes. Groups claim UEs in
-scenario order, and their `ue_count` values must add up to the number of UEs.
-Each UE carries one UDP flow, or one each way when `direction` is `both`. A single `traffic` object applies to every UE.
+Section 2.4 of IMPLEMENTATION.md is supported through optional `traffic_groups`.
+Import `scenarios/traffic-profiles.json` for one UE per class, including uplink
+mMTC, or `scenarios/traffic-mix.json` for ten UEs with Poisson arrivals. In the GUI,
+open **Traffic** and select **Use traffic groups** to edit groups and apply class
+presets. Each group defines name, UE count, direction, payload bytes, arrival model,
+mean interval, start and stop in seconds, and an optional deadline. Groups assign UEs in scenario
+order. Each flow gets a distinct port and its assignment is saved in `flows.json`.
+Group sources use independent RNG streams and a random phase over one interval.
 
-| `profile` | Default direction | Payload | Mean interval | Deadline |
-|---|---|---|---|---|
-| `custom` (default) | Downlink | 512 B | 20 ms | None |
-| `embb` | Downlink | 1400 B | 20 ms | None |
-| `urllc` | Downlink | 32 B | 1 ms | 1 ms |
-| `mmtc` | Uplink | 100 B | 2 s | None |
-
-Set `direction` to `downlink`, `uplink` or `both`. With `both`, each direction
-carries the full packet size and rate, and results are listed separately.
-Any group can also override `packet_bytes`, `interval_ns`, `start_ns`,
-`stop_ns` and `deadline_ns`. Arrivals are Poisson by default. A single `traffic` object without a
-`profile` stays periodic, so older scenarios keep their results. With
-`random_phase`, each flow starts at a random time within one interval of
-`start_ns`. It is on for the three named profiles and off for `custom`.
-If any group has random timing, all traffic uses its own random number stream.
+Generate the specified class mix at another scale:
 
 ```sh
-python3 -m netsim.cli run scenarios/traffic-mix.json
+python -m netsim.cli traffic-scenario scenarios/traffic-profiles.json /tmp/mix.json --ues 100
+python -m netsim.cli run /tmp/mix.json
 ```
 
-Each attempt in the run manifest has a `traffic` list with packet counts,
-goodput, 5th percentile UE goodput, delay percentiles and the share of sent
-packets delivered within the deadline. The GUI shows most of these in the run
-results. Goodput is the received payload divided by the time from `start_ns` to
-`stop_ns`. Packets still in flight at the end count as undelivered, so set
-`stop_ns` before the end of the run. Delay is measured between applications, so
-it does not show compliance with ITU radio latency targets. Profiles do not give
-a class radio priority.
+Arrivals are Poisson by default. Add `--arrival periodic` or `--high-load` to select
+the workload variants.
+Each seed produces `traffic.json` with per-flow and per-class payload counts,
+goodput, delivery ratio, deadline success, delay percentiles, and 5th-percentile
+UE throughput. Measurement uses packets sent after `warmup_s` and before each
+source's stop time. Receives are included through the simulation horizon to allow
+drain time. Legacy `traffic` scenarios retain their deterministic starts.
+
+The three-seed good-channel fixture delivered every measured packet. URLLC
+deadline success was zero for its 1 ms application deadline. These UDP profiles
+use the framework's existing radio scheduling. Historical week-2 loss remains
+unexplained because its input configuration and layer counters are unavailable.
+Application delivery alone cannot establish radio-interface compliance.
+
+Set `direction` to `downlink`, `uplink` or `both`. With `both`, each UE carries one
+flow each way at the full rate, and results are listed separately.
 
 | `arrival` | Behavior |
 |---|---|
-| `poisson` | Exponential gaps with mean `interval_ns` |
-| `periodic` | Constant gap of `interval_ns` |
-| `full_buffer` | Offers 8 bit/s per Hz of carrier bandwidth, so the queue stays full. Only goodput is reported. |
-| `uniform` | Each device sends one packet at a uniformly random time between `start_ns` and `stop_ns` |
+| `poisson` | Exponential gaps with mean `interval_s` |
+| `periodic` | Constant gap of `interval_s` |
+| `full_buffer` | Offers 8 bit/s per Hz of carrier bandwidth, so the queue stays full. Delivery ratio and delay are omitted. |
+| `uniform` | Each device sends one packet at a uniformly random time between `start_s` and `stop_s` |
 | `beta` | As `uniform`, but with Beta(3,4) times, for synchronized devices |
 
-For full-buffer groups, leave `stop_ns` at the end of the run. Otherwise the
-queue drains after the measurement window and inflates goodput.
+For full-buffer groups, set `stop_s` to the end of the run. Otherwise the queue
+drains after the measurement window and inflates goodput.
 
-Set the top-level `scheduler` to `pf` for proportional fair. The default,
-`maxci`, serves the best channel first and can starve other UEs when a
-full-buffer UE is present.
+Set the top-level `scheduler` to `pf` for proportional fair. The default, `maxci`,
+serves the best channel first and can starve other UEs when a full-buffer UE is
+present.
 
 ### Scenarios based on papers
 

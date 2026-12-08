@@ -25,7 +25,8 @@ def benchmark(runner, scenario, smoke=False):
             case["ues"] += [dict(template, id=f"load-{i}",
                                  serving_cell=case["cells"][i % len(case["cells"])]["id"])
                             for i in range(1, count)]
-            case["traffic"][-1]["ue_count"] += count - 1
+            if "traffic_groups" in case:
+                case["traffic_groups"][-1]["ue_count"] += count - 1
             cases.append((f"load-{count}", case))
 
     report = []

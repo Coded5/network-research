@@ -9,7 +9,7 @@
   "ues": [
     {"id": "ue", "position_m": [450, 350, 1.5], "serving_cell": "gnb"}
   ],
-  "traffic": [
-    {"name": "voip", "ue_count": 1, "direction": "both", "arrival": "periodic", "packet_bytes": 160, "interval_ns": 20000000, "stop_ns": 19500000000}
+  "traffic_groups": [
+    {"name": "voip", "ue_count": 1, "direction": "both", "payload_bytes": 160, "arrival": "periodic", "interval_s": 0.02, "start_s": 0.1, "stop_s": 19.5}
   ]
 }

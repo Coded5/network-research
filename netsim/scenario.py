@@ -16,16 +16,6 @@ INTERFERENCE_METRICS = {
 }
 DEFAULT_INTERFERENCE_W = 7.421385111344156e-15
 DEFAULT_RICIAN_K_DB = 6.0
-ARRIVALS = ("periodic", "poisson", "full_buffer", "uniform", "beta")
-TRAFFIC_PROFILES = {
-    name: dict(direction=direction, arrival="poisson", packet_bytes=size, interval_ns=interval,
-               random_phase=name != "custom", deadline_ns=deadline)
-    for name, direction, size, interval, deadline in (
-        ("custom", "downlink", 512, 20_000_000, None),
-        ("embb", "downlink", 1400, 20_000_000, None),
-        ("urllc", "downlink", 32, 1_000_000, 1_000_000),
-        ("mmtc", "uplink", 100, 2_000_000_000, None))
-}
 METRICS = {"packets_sent": ("packetSent:count", "packet"),
            "packets_received": ("packetReceived:count", "packet"),
            "packet_delay": ("endToEndDelay:vector", "s"),
@@ -70,68 +60,15 @@ def identifier(value):
         raise ValueError(f"Invalid identifier: {value!r}")
 
 
-def resolve_traffic(traffic, ue_count, duration):
-    """Expand profiles into traffic groups. A single object covers every UE."""
-    if isinstance(traffic, dict):
-        # Scenarios written before traffic groups existed rely on periodic arrivals.
-        legacy = {} if "profile" in traffic else {"arrival": "periodic"}
-        traffic = [{"name": "default", "ue_count": ue_count} | legacy | traffic]
-    if not isinstance(traffic, list) or not traffic:
-        raise ValueError("Expected a traffic object or a list of traffic groups")
-    groups = []
-    for group in traffic:
-        profile = group.get("profile", "custom") if isinstance(group, dict) else None
-        if not isinstance(profile, str) or profile not in TRAFFIC_PROFILES:
-            raise ValueError("Unknown traffic profile")
-        defaults = TRAFFIC_PROFILES[profile] | {
-            "profile": profile, "start_ns": min(100_000_000, duration // 2), "stop_ns": duration}
-        if profile == "custom":
-            defaults["interval_ns"] = min(defaults["interval_ns"], duration)
-        g = fields(group, defaults, ("name", "ue_count"))
-        identifier(g["name"])
-        try:
-            integer(g["ue_count"], 1, ue_count)
-            integer(g["packet_bytes"], 1, 1400)
-            if g["arrival"] not in ARRIVALS:
-                raise ValueError("Unknown arrival process")
-            # Only periodic and Poisson arrivals use the interval.
-            integer(g["interval_ns"], 1, duration if g["arrival"] in ("periodic", "poisson") else 2**63 - 1)
-            integer(g["start_ns"], 0, duration - 1)
-            integer(g["stop_ns"], g["start_ns"] + 1, duration)
-            if g["deadline_ns"] is not None:
-                integer(g["deadline_ns"], 1, duration)
-            if g["direction"] not in ("downlink", "uplink", "both"):
-                raise ValueError("Unknown direction")
-            if type(g["random_phase"]) is not bool:
-                raise ValueError("random_phase must be true or false")
-        except ValueError as error:
-            raise ValueError(f"Traffic group {g['name']}: {error}") from None
-        groups.append(g)
-    if len({g["name"] for g in groups}) != len(groups):
-        raise ValueError("Duplicate traffic group name")
-    total = sum(g["ue_count"] for g in groups)
-    if total != ue_count:
-        raise ValueError(f"Traffic groups cover {total} UEs, but the scenario has {ue_count}")
-    return groups
-
-
-def directions(group):
-    return ("downlink", "uplink") if group["direction"] == "both" else (group["direction"],)
-
-
-def flows(s):
-    """List the UDP flows. Groups claim UEs in order, and a flow's position is its server app index."""
-    groups = [group for group in s["traffic"] for _ in range(group["ue_count"])]
-    return [{"ue": ue, "app": app, "direction": direction, "group": group}
-            for ue, group in enumerate(groups) for app, direction in enumerate(directions(group))]
-
-
 def resolve(scenario):
     s = fields(copy.deepcopy(scenario), {
-        "traffic": {}, "association": "fixed", "scheduler": "maxci", "channel": {"type": "builtin"},
+        "traffic": {}, "traffic_groups": None, "warmup_s": 0, "association": "fixed",
+        "scheduler": "maxci", "channel": {"type": "builtin"},
         "interference": {"model": "native"},
         "metrics": ["packets_sent", "packets_received", "packet_delay"],
     }, ("schema_version", "duration_ns", "seeds", "carrier", "cells", "ues"))
+    if s["traffic_groups"] is None:
+        s.pop("traffic_groups")
     integer(s["schema_version"], 1, 1)
     integer(s["duration_ns"], 2, 9 * 10**18)
     if not isinstance(s["seeds"], list) or not s["seeds"]:
@@ -178,7 +115,14 @@ def resolve(scenario):
     if s["association"] == "handover":
         if len(s["cells"]) != 2 or not any(any(ue["velocity_mps"]) for ue in s["ues"]):
             raise ValueError("Handover requires two cells and a moving UE")
-    s["traffic"] = resolve_traffic(s["traffic"], len(s["ues"]), s["duration_ns"])
+    t = s["traffic"] = fields(s["traffic"], {
+        "packet_bytes": 512, "interval_ns": min(20_000_000, s["duration_ns"]),
+        "start_ns": min(100_000_000, s["duration_ns"] // 2), "stop_ns": s["duration_ns"],
+    })
+    integer(t["packet_bytes"], 1, 1400)
+    integer(t["interval_ns"], 1, s["duration_ns"])
+    integer(t["start_ns"], 0, s["duration_ns"] - 1)
+    integer(t["stop_ns"], t["start_ns"] + 1, s["duration_ns"])
     if not isinstance(s["metrics"], list) or any(not isinstance(m, str) or m not in METRICS for m in s["metrics"]):
         raise ValueError("Unknown requested metric")
     channel = s["channel"]
@@ -208,13 +152,16 @@ def resolve(scenario):
     else:
         interference = fields(interference, {}, ("model",))
     s["interference"] = interference
+
+    number(s["warmup_s"], 0, s["duration_ns"] / 1e9)
+    from .traffic import expand
+    expand(s)
     return s
 
 
 def ini(s, seed):
     carrier = s["carrier"]
-    traffic = flows(s)
-    groups = {flow["ue"]: flow["group"] for flow in traffic}
+    t = s["traffic"]
     cells = {cell["id"]: i + 1 for i, cell in enumerate(s["cells"])}
     handover = s["association"] == "handover"
     flag = str(handover).lower()
@@ -238,13 +185,7 @@ def ini(s, seed):
         "**.dynamicCellAssociation = false", "**.collectSinrStatistics = true",
         "**.bgCell_interference = false", "**.extCell_interference = false",
         "**.downlink_interference = true", "**.uplink_interference = true",
-        f"*.server.numApps = {len(traffic)}",
     ]
-    if any(t["random_phase"] or t["arrival"] in ("poisson", "uniform", "beta") for t in s["traffic"]):
-        # Random traffic gets its own stream. UdpBasicApp draws a number per packet even for fixed
-        # traffic, so moving it there as well would change the results of existing scenarios.
-        lines += ["num-rngs = 2", f"seed-0-mt = {seed}", f"seed-1-mt = {2**31 + seed}",
-                  "*.server.app[*].rng-0 = 1", "*.ue[*].app[*].rng-0 = 1"]
     if s["scheduler"] == "pf":
         lines += [f'**.mac.schedulingDiscipline{link} = "PF"' for link in ("Dl", "Ul")]
     if handover:
@@ -275,30 +216,7 @@ def ini(s, seed):
                               f"{prefix}.mobility.initialMovementElevation = {elevation}deg"])
             cell = cells[node["serving_cell"]]
             lines.extend([f"{prefix}.macCellId = 0", f"{prefix}.masterId = 0",
-                          f"{prefix}.nrMacCellId = {cell}", f"{prefix}.nrMasterId = {cell}",
-                          f"{prefix}.numApps = {len(directions(groups[i]))}"])
-    for i, flow in enumerate(traffic):
-        t = flow["group"]
-        app, sink, target = f"*.server.app[{i}]", f"*.ue[{flow['ue']}].app[{flow['app']}]", f"ue[{flow['ue']}]"
-        if flow["direction"] == "uplink":
-            app, sink, target = sink, app, "server"
-        interval_ns, window_ns = t["interval_ns"], t["stop_ns"] - t["start_ns"]
-        if t["arrival"] == "full_buffer":
-            # Offer 8 bit/s/Hz per flow, above the single-layer 256-QAM peak, so the queue never empties.
-            interval_ns = max(1, t["packet_bytes"] * 10**9 // carrier["bandwidth_hz"])
-        interval, start = seconds(interval_ns), seconds(t["start_ns"])
-        if t["arrival"] in ("uniform", "beta"):
-            # 3GPP TR 37.868: each device sends once in the window. The interval prevents a second packet.
-            draw = "uniform(0, 1)" if t["arrival"] == "uniform" else "beta(3, 4)"
-            interval, start = seconds(window_ns), f"{start} + {seconds(window_ns)} * {draw}"
-        elif t["random_phase"]:
-            # UdpBasicApp rejects a start after its stop time.
-            start = f"uniform({start}, {seconds(t['start_ns'] + min(interval_ns, window_ns))})"
-        if t["arrival"] == "poisson":
-            interval = f"exponential({interval})"
-        lines.extend([f'{sink}.typename = "UdpSink"', f"{sink}.localPort = {3000 + i}",
-                      f'{app}.typename = "UdpBasicApp"', f'{app}.destAddresses = "{target}"',
-                      f"{app}.destPort = {3000 + i}", f"{app}.messageLength = {t['packet_bytes']}B",
-                      f"{app}.sendInterval = {interval}", f"{app}.startTime = {start}",
-                      f"{app}.stopTime = {seconds(t['stop_ns'])}"])
+                          f"{prefix}.nrMacCellId = {cell}", f"{prefix}.nrMasterId = {cell}"])
+    from .traffic import application_ini
+    lines.extend(application_ini(s))
     return "\n".join(lines) + "\n"

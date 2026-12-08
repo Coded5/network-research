@@ -108,7 +108,7 @@
     {"id": "device98", "position_m": [991.9, 1204.1, 1.5], "serving_cell": "cell"},
     {"id": "device99", "position_m": [1111.8, 848.7, 1.5], "serving_cell": "cell"}
   ],
-  "traffic": [
-    {"name": "mtc", "profile": "mmtc", "ue_count": 100, "arrival": "beta", "start_ns": 500000000, "stop_ns": 10500000000}
+  "traffic_groups": [
+    {"name": "mtc", "ue_count": 100, "direction": "uplink", "payload_bytes": 100, "arrival": "beta", "start_s": 0.5, "stop_s": 10.5}
   ]
 }
