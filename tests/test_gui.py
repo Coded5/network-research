@@ -45,3 +45,21 @@ class GuiHTTP(unittest.TestCase):
             self.assertEqual(request("/api/runs/../../etc/passwd")[0], 404)
             scenario["channel"] = {"type": "trace", "csv": "../gain.csv", "manifest": "trace.json"}
             self.assertIn("inside the workspace", request("/api/validate", scenario)[1]["error"])
+
+            status, catalog = request("/api/templates")
+            self.assertEqual(status, 200)
+            ids = {item["id"] for item in catalog["templates"]}
+            self.assertTrue({"triangle-3", "hex-7", "highway-roadside", "urban-street-hetnet", "indoor-office"} <= ids)
+            self.assertIn("macro", catalog["cell_classes"])
+
+            status, generated = request("/api/templates/triangle-3/generate", {"isd_m": 180, "cell_class": "micro"})
+            self.assertEqual(status, 200)
+            self.assertEqual(len(generated["cells"]), 3)
+            custom = dict(reference["scenario"])
+            custom["channel"] = {"type": "builtin"}
+            custom["cells"] = generated["cells"]
+            custom["x2_links"] = generated["x2_links"]
+            custom["topology"] = generated["topology"]
+            custom["ues"] = [dict(custom["ues"][0], serving_cell=generated["cells"][0]["id"])]
+            self.assertEqual(request("/api/validate", custom), (200, {"valid": True}))
+            self.assertEqual(request("/api/templates/unknown-preset/generate", {})[0], 400)

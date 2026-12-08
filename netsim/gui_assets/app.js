@@ -1,6 +1,15 @@
 const by = id => document.getElementById(id);
 const map = by("map"), chart = by("chart");
-let draft, metricNames, interferenceModels, interferenceDefaults, trafficOptions, selected, frame, drag, run, rows = [], clock = 0;
+const CELL_STYLES = {
+    macro: {color: "#63e6be", shape: "triangle", size: 9},
+    micro: {color: "#74c0fc", shape: "square", size: 7},
+    pico: {color: "#ffd43b", shape: "diamond", size: 6.5},
+    femto: {color: "#da77f2", shape: "ring", size: 5.5},
+    default: {color: "#78e4d2", shape: "square", size: 6},
+};
+let draft, metricNames, interferenceModels, interferenceDefaults, trafficOptions, cellClasses = {}, templates = [];
+let activeTemplate = "", templateParams = {};
+let selected, frame, drag, run, rows = [], clock = 0;
 let playing = false, last = 0, generation = 0;
 
 async function api(path, body) {
@@ -117,12 +126,81 @@ function renderTraffic(root, open) {
         refresh();
     };
 }
+function markCustomTopology() {
+    if (draft?.topology) draft.topology = {...draft.topology, template: "custom"};
+}
+function syncTemplateParams(templateId) {
+    const spec = templates.find(t => t.id === templateId);
+    if (!spec) return;
+    activeTemplate = templateId;
+    templateParams = Object.fromEntries(spec.params.map(p => [p.key, p.default]));
+}
+async function applySelectedTemplate() {
+    if (!activeTemplate) return;
+    const generated = await api(`/api/templates/${activeTemplate}/generate`, templateParams);
+    draft.cells = generated.cells;
+    draft.x2_links = generated.x2_links;
+    draft.topology = generated.topology;
+    const cellIds = new Set(draft.cells.map(c => c.id));
+    for (const ue of draft.ues) {
+        if (!cellIds.has(ue.serving_cell)) {
+            let best = draft.cells[0], bestDist = Infinity;
+            for (const c of draft.cells) {
+                const d = Math.hypot(c.position_m[0] - ue.position_m[0], c.position_m[1] - ue.position_m[1]);
+                if (d < bestDist) { bestDist = d; best = c; }
+            }
+            ue.serving_cell = best.id;
+        }
+    }
+    selected = draft.cells[0];
+    by("notice").textContent = `Applied template: ${activeTemplate} (${draft.cells.length} cells).`;
+    renderEditor(); draw();
+}
 function renderEditor() {
     const trafficOpen = by("traffic")?.open;
     const root = by("fields");
     root.replaceChildren();
     if (!selected || ![...draft.cells, ...draft.ues].includes(selected))
         selected = draft.cells[0] || draft.ues[0];
+    if (templates.length) {
+        const topo = section(root, "Topology template", false);
+        const picker = element("select", "", element("label", "Preset", topo));
+        for (const item of templates) {
+            picker.add(new Option(`${item.category}: ${item.name}`, item.id));
+        }
+        if (!activeTemplate || !templates.some(t => t.id === activeTemplate))
+            syncTemplateParams(templates[0].id);
+        picker.value = activeTemplate;
+        picker.onchange = () => { syncTemplateParams(picker.value); renderEditor(); };
+        const spec = templates.find(t => t.id === activeTemplate);
+        if (spec) {
+            const desc = element("p", spec.description, topo);
+            desc.className = "template-desc";
+            for (const param of spec.params) {
+                if (param.type === "boolean") {
+                    const label = element("label", param.label, topo);
+                    const box = element("input", "", label);
+                    box.type = "checkbox";
+                    box.checked = Boolean(templateParams[param.key]);
+                    box.onchange = () => { templateParams[param.key] = box.checked; };
+                } else if (param.type === "select") {
+                    field(topo, param.label, templateParams, param.key, param.choices, () => {});
+                } else {
+                    const input = field(topo, param.label, templateParams, param.key, null, () => {});
+                    if (param.type === "integer") {
+                        input.step = "1";
+                        input.oninput = () => { templateParams[param.key] = Math.round(input.valueAsNumber); };
+                    }
+                }
+            }
+            const applyBtn = element("button", "Apply template", topo);
+            applyBtn.className = "primary";
+            applyBtn.onclick = async () => {
+                by("notice").textContent = "";
+                try { await applySelectedTemplate(); } catch (error) { report(error); }
+            };
+        }
+    }
     const nodes = [...draft.cells, ...draft.ues];
     const group = section(root, "Nodes", true);
     const select = element("select", "", element("label", "Selected node", group));
@@ -130,30 +208,94 @@ function renderEditor() {
     select.value = nodes.indexOf(selected);
     select.onchange = () => { selected = nodes[select.value]; renderEditor(); draw(); };
     if (selected) {
-        const node = selected, old = node.id;
+        const node = selected, old = node.id, isCell = draft.cells.includes(node);
         const name = field(group, "ID", node, "id", null, draw);
         name.onchange = () => {
-            if (draft.cells.includes(node))
+            if (isCell) {
                 draft.ues.filter(ue => ue.serving_cell === old).forEach(ue => ue.serving_cell = node.id);
+                if (draft.x2_links) {
+                    draft.x2_links = draft.x2_links.map(pair => pair.map(id => id === old ? node.id : id));
+                }
+            }
             renderEditor();
         };
+        if (isCell) {
+            const classProxy = {cell_class: node.cell_class || ""};
+            const classSelect = field(group, "Cell class", classProxy, "cell_class", ["", ...Object.keys(cellClasses)], () => {});
+            classSelect.options[0].text = "(default)";
+            classSelect.onchange = () => {
+                const chosen = classSelect.value;
+                if (!chosen) {
+                    delete node.cell_class;
+                } else {
+                    const spec = cellClasses[chosen];
+                    node.cell_class = chosen;
+                    node.position_m[2] = spec.height_m;
+                    node.tx_power_dbm = spec.tx_power_dbm;
+                    node.antenna_gain_dbi = spec.antenna_gain_dbi;
+                }
+                markCustomTopology();
+                renderEditor(); draw();
+            };
+            const powerInput = element("input", "", element("label", "Tx power (dBm)", group));
+            powerInput.type = "number"; powerInput.step = "any";
+            powerInput.placeholder = "default";
+            powerInput.value = node.tx_power_dbm ?? "";
+            powerInput.oninput = () => {
+                if (powerInput.value === "") delete node.tx_power_dbm;
+                else node.tx_power_dbm = powerInput.valueAsNumber;
+                markCustomTopology(); draw();
+            };
+            const gainInput = element("input", "", element("label", "Antenna gain (dBi)", group));
+            gainInput.type = "number"; gainInput.step = "any";
+            gainInput.placeholder = "default";
+            gainInput.value = node.antenna_gain_dbi ?? "";
+            gainInput.oninput = () => {
+                if (gainInput.value === "") delete node.antenna_gain_dbi;
+                else node.antenna_gain_dbi = gainInput.valueAsNumber;
+                markCustomTopology(); draw();
+            };
+        }
         for (const [key, title] of [["position_m", "Position (m)"], ["velocity_mps", "Velocity (m/s)"]]) {
             if (!node[key]) continue;
             element("span", title, group);
             const xyz = element("div", "", group);
             xyz.className = "coordinates";
-            [..."XYZ"].forEach((axis, index) => field(xyz, axis, node[key], index));
+            [..."XYZ"].forEach((axis, index) => field(xyz, axis, node[key], index, null, () => {
+                if (isCell && key === "position_m") markCustomTopology();
+                draw();
+            }));
         }
-        if (draft.ues.includes(node)) field(group, "Serving cell", node, "serving_cell", draft.cells.map(c => c.id));
+        if (isCell && draft.association === "handover" && draft.cells.length >= 2) {
+            element("span", "X2 handover neighbors", group);
+            const x2Wrap = element("div", "", group);
+            x2Wrap.className = "x2-list";
+            const currentLinks = draft.x2_links || [];
+            for (const other of draft.cells) {
+                if (other === node) continue;
+                const linked = currentLinks.some(p => (p[0] === node.id && p[1] === other.id) || (p[0] === other.id && p[1] === node.id));
+                const box = element("input", "", element("label", other.id, x2Wrap));
+                box.type = "checkbox";
+                box.checked = linked;
+                box.onchange = () => {
+                    const list = (draft.x2_links || []).filter(p => !((p[0] === node.id && p[1] === other.id) || (p[0] === other.id && p[1] === node.id)));
+                    if (box.checked) list.push([node.id, other.id]);
+                    draft.x2_links = list;
+                    markCustomTopology();
+                    draw();
+                };
+            }
+        }
+        if (!isCell) field(group, "Serving cell", node, "serving_cell", draft.cells.map(c => c.id));
         const remove = element("button", "Remove selected node", group);
         remove.onclick = () => {
-            const list = draft.cells.includes(node) ? draft.cells : draft.ues;
+            const list = isCell ? draft.cells : draft.ues;
             if (list.length === 1) {
                 by("notice").textContent = "Keep at least one gNB and one UE.";
                 return;
             }
             const dependents = draft.ues.filter(ue => ue.serving_cell === node.id);
-            if (list === draft.cells && dependents.length) {
+            if (isCell && dependents.length) {
                 const replacement = prompt("Reassign affected UEs to a cell ID", list.find(c => c !== node).id);
                 if (!list.some(c => c !== node && c.id === replacement)) return;
                 dependents.forEach(ue => ue.serving_cell = replacement);
@@ -163,6 +305,10 @@ function renderEditor() {
                 if (group && !--group.ue_count) groups.splice(groups.indexOf(group), 1);
             }
             list.splice(list.indexOf(node), 1);
+            if (isCell) {
+                if (draft.x2_links) draft.x2_links = draft.x2_links.filter(p => !p.includes(node.id));
+                markCustomTopology();
+            }
             renderEditor();
             draw();
         };
@@ -174,7 +320,7 @@ function renderEditor() {
     field(sim, "Seeds (comma separated)", seed, "list", null, () => {
         draft.seeds = seed.list.split(",").map(item => item.trim() ? Number(item) : null);
     });
-    field(sim, "Association", draft, "association", ["fixed", "handover"]);
+    field(sim, "Association", draft, "association", ["fixed", "handover"], () => { renderEditor(); draw(); });
     field(sim, "Scheduler", draft, "scheduler", ["maxci", "pf"]);
     const carrier = section(root, "Carrier");
     for (const key of Object.keys(draft.carrier)) field(carrier, key.replaceAll("_", " "), draft.carrier, key);
@@ -230,8 +376,14 @@ function draw() {
     const {ctx, width, height} = surface(map);
     const duration = scenario.duration_ns / 1e9;
     const position = (ue, time) => ue.position_m.map((p, i) => p + ue.velocity_mps[i] * time);
+    const layout = scenario.topology?.layout || {};
+    const layoutPoints = [
+        ...(layout.roads || []).flatMap(r => r.points_m || []),
+        ...(layout.buildings || []).flatMap(b => [[b.x_m, b.y_m], [b.x_m + b.width_m, b.y_m + b.height_m]]),
+    ];
     const points = [...scenario.cells.map(c => c.position_m),
-        ...scenario.ues.flatMap(ue => [ue.position_m, position(ue, duration)])].filter(p => p.every(Number.isFinite));
+        ...scenario.ues.flatMap(ue => [ue.position_m, position(ue, duration)]),
+        ...layoutPoints].filter(p => p.every(Number.isFinite));
     if (!points.length) return;
     if (!drag) {
         const bounds = [0, 1].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
@@ -254,10 +406,61 @@ function draw() {
         ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(width, py); ctx.stroke();
         ctx.fillText(y.toPrecision(4), 4, py - 4);
     }
+    // Draw layout overlays (roads and buildings) beneath nodes.
+    for (const road of layout.roads || []) {
+        const pts = road.points_m || [];
+        if (pts.length < 2) continue;
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = "rgba(120, 145, 175, 0.25)";
+        ctx.lineWidth = Math.max(6, (road.width_m || 12) * frame.scale);
+        ctx.beginPath();
+        pts.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"](...xy(p)));
+        ctx.stroke();
+        ctx.strokeStyle = "rgba(215, 228, 242, 0.45)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        pts.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"](...xy(p)));
+        ctx.stroke();
+        ctx.restore();
+    }
+    for (const b of layout.buildings || []) {
+        const [x0, y0] = xy([b.x_m, b.y_m + b.height_m]);
+        const bw = b.width_m * frame.scale, bh = b.height_m * frame.scale;
+        ctx.save();
+        ctx.fillStyle = "rgba(56, 78, 108, 0.45)";
+        ctx.strokeStyle = "rgba(130, 162, 198, 0.55)";
+        ctx.lineWidth = 1;
+        ctx.fillRect(x0, y0, bw, bh);
+        ctx.strokeRect(x0, y0, bw, bh);
+        ctx.restore();
+    }
     const line = (a, b, color, dash) => {
         ctx.strokeStyle = color; ctx.setLineDash(dash); ctx.beginPath();
         ctx.moveTo(...xy(a)); ctx.lineTo(...xy(b)); ctx.stroke(); ctx.setLineDash([]);
     };
+    if (scenario.association === "handover" && scenario.x2_links) {
+        const byId = Object.fromEntries(scenario.cells.map(c => [c.id, c]));
+        for (const [a, b] of scenario.x2_links) {
+            if (byId[a] && byId[b]) line(byId[a].position_m, byId[b].position_m, "rgba(120, 228, 210, 0.45)", [4, 4]);
+        }
+    }
+    if (by("show-coverage")?.checked) {
+        for (const cell of scenario.cells) {
+            const style = CELL_STYLES[cell.cell_class] || CELL_STYLES.default;
+            const radiusM = cellClasses[cell.cell_class]?.typical_radius_m || 40;
+            const [cx, cy] = xy(cell.position_m);
+            ctx.save();
+            ctx.strokeStyle = style.color;
+            ctx.globalAlpha = 0.22;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radiusM * frame.scale, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+        }
+    }
     for (const ue of scenario.ues) {
         line(ue.position_m, position(ue, duration), "#f7bd76", [6, 5]);
         const association = run && rows.findLast(r => r.metric === "serving_cell" &&
@@ -266,18 +469,39 @@ function draw() {
             (scenario.association === "fixed" ? ue.serving_cell : null)));
         if (cell) line(position(ue, clock), cell.position_m, "#658ba0", [2, 4]);
     }
-    for (const [nodes, cell] of [[scenario.cells, true], [scenario.ues, false]]) {
-        for (const [index, node] of nodes.entries()) {
-            const [x, y] = xy(cell ? node.position_m : position(node, clock));
-            ctx.fillStyle = cell ? "#78e4d2" : "#f7bd76";
-            ctx.beginPath();
-            if (cell) ctx.rect(x - 6, y - 6, 12, 12);
-            else ctx.arc(x, y, 6, 0, Math.PI * 2);
-            ctx.fill();
-            if (!run && node === selected) { ctx.strokeStyle = "#fff"; ctx.stroke(); }
-            const group = !cell && scenario.traffic_groups && groupOf(scenario.traffic_groups, index);
-            ctx.fillText(group ? `${node.id} (${group.name})` : node.id, x + 10, y - 8);
+    for (const cell of scenario.cells) {
+        const [x, y] = xy(cell.position_m);
+        const style = CELL_STYLES[cell.cell_class] || CELL_STYLES.default;
+        const s = style.size;
+        ctx.fillStyle = style.color;
+        ctx.beginPath();
+        if (style.shape === "triangle") {
+            ctx.moveTo(x, y - s); ctx.lineTo(x + s, y + s * 0.8); ctx.lineTo(x - s, y + s * 0.8); ctx.closePath();
+        } else if (style.shape === "diamond") {
+            ctx.moveTo(x, y - s); ctx.lineTo(x + s, y); ctx.lineTo(x, y + s); ctx.lineTo(x - s, y); ctx.closePath();
+        } else if (style.shape === "ring") {
+            ctx.arc(x, y, s, 0, Math.PI * 2);
+        } else {
+            ctx.rect(x - s, y - s, s * 2, s * 2);
         }
+        ctx.fill();
+        if (style.shape === "ring") {
+            ctx.strokeStyle = style.color; ctx.beginPath(); ctx.arc(x, y, s + 3, 0, Math.PI * 2); ctx.stroke();
+        }
+        if (!run && cell === selected) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
+        ctx.fillStyle = style.color;
+        const tag = cell.cell_class ? `${cell.id} (${cell.cell_class})` : cell.id;
+        ctx.fillText(tag, x + 10, y - 8);
+    }
+    for (const [index, ue] of scenario.ues.entries()) {
+        const [x, y] = xy(position(ue, clock));
+        ctx.fillStyle = "#f7bd76";
+        ctx.beginPath();
+        ctx.arc(x, y, 6, 0, Math.PI * 2);
+        ctx.fill();
+        if (!run && ue === selected) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
+        const group = scenario.traffic_groups && groupOf(scenario.traffic_groups, index);
+        ctx.fillText(group ? `${ue.id} (${group.name})` : ue.id, x + 10, y - 8);
     }
     if (run) {
         const latest = new Map();
@@ -329,21 +553,50 @@ map.onpointermove = event => {
 };
 map.onpointerup = map.onpointercancel = () => {
     if (!drag) return;
+    if (draft.cells.includes(drag)) markCustomTopology();
     drag = null;
     renderEditor(); draw();
 };
-function addNode(cell) {
-    const list = cell ? draft.cells : draft.ues, prefix = cell ? "cell" : "ue";
+function addNode(cell, cellClass = null, positionXY = null) {
+    const list = cell ? draft.cells : draft.ues;
+    const prefix = cell ? (cellClass || "cell") : "ue";
     let i = 1;
-    while ([...draft.cells, ...draft.ues].some(n => n.id === prefix + i)) i++;
-    const [x, y, z] = selected?.position_m || [0, 0, 0];
-    const node = {id: prefix + i, position_m: [x + 8, y + 8, z]};
+    while ([...draft.cells, ...draft.ues].some(n => n.id === `${prefix}-${i}` || n.id === prefix + i)) i++;
+    const [sx, sy, sz] = selected?.position_m || [0, 0, 0];
+    const x = positionXY ? positionXY[0] : sx + 8;
+    const y = positionXY ? positionXY[1] : sy + 8;
+    const spec = cell && cellClass ? cellClasses[cellClass] : null;
+    const z = spec ? spec.height_m : (cell ? Math.max(0, sz) : sz);
+    const node = {id: `${prefix}-${i}`, position_m: [Math.round(x * 100) / 100, Math.round(y * 100) / 100, z]};
+    if (spec) {
+        node.cell_class = cellClass;
+        node.tx_power_dbm = spec.tx_power_dbm;
+        node.antenna_gain_dbi = spec.antenna_gain_dbi;
+    }
     if (!cell) Object.assign(node, {velocity_mps: [0, 0, 0], serving_cell: draft.cells[0].id});
+    else markCustomTopology();
     list.push(node);
     if (!cell && draft.traffic_groups) draft.traffic_groups.at(-1).ue_count++;
     selected = node;
     renderEditor(); draw();
 }
+map.ondragover = event => {
+    if (run || !frame) return;
+    event.preventDefault();
+    map.classList.add("drop-active");
+};
+map.ondragleave = () => map.classList.remove("drop-active");
+map.ondrop = event => {
+    map.classList.remove("drop-active");
+    if (run || !frame) return;
+    event.preventDefault();
+    const cellClass = event.dataTransfer.getData("text/plain");
+    if (!cellClasses[cellClass]) return;
+    const [px, py] = pointer(event);
+    const wx = (px - frame.x) / frame.scale;
+    const wy = (frame.y - py) / frame.scale;
+    addNode(true, cellClass, [wx, wy]);
+};
 const seriesKey = row => [row.metric, row.entity_id, row.peer_id, row.direction].filter(Boolean).join(" / ");
 function drawChart() {
     const {ctx, width, height} = surface(chart);
@@ -490,10 +743,20 @@ async function start() {
     interferenceDefaults = reference.interference_defaults;
     trafficOptions = reference.traffic;
     metricNames = reference.metrics;
+    cellClasses = reference.cell_classes || {};
+    templates = reference.templates || [];
+    if (templates.length) syncTemplateParams(templates[0].id);
     renderEditor(); draw();
     await refreshHistory();
 }
-action("add-cell", () => addNode(true));
+for (const chip of document.querySelectorAll(".tower-chip")) {
+    chip.onclick = () => addNode(true, chip.dataset.class);
+    chip.ondragstart = event => {
+        event.dataTransfer.setData("text/plain", chip.dataset.class);
+        event.dataTransfer.effectAllowed = "copy";
+    };
+}
+by("show-coverage").onchange = draw;
 action("add-ue", () => addNode(false));
 action("build", () => {
     generation++;

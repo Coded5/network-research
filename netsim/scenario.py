@@ -51,8 +51,61 @@ def integer(value, low, high):
 
 
 def number(value, low, high):
-    if type(value) not in (int, float) or not low <= value <= high:
+    if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
         raise ValueError(f"Expected number in [{low}, {high}], got {value!r}")
+
+
+def _validate_topology(topology):
+    from .topology import TEMPLATES
+    if not isinstance(topology, dict):
+        raise ValueError("topology must be an object")
+    extra = set(topology) - {"template", "params", "layout"}
+    if extra:
+        raise ValueError("Unexpected topology fields")
+    template = topology.get("template")
+    if template != "custom" and template not in TEMPLATES:
+        raise ValueError(f"Unknown topology template: {template!r}")
+    if "params" in topology and not isinstance(topology["params"], dict):
+        raise ValueError("topology.params must be an object")
+    if "layout" in topology:
+        layout = topology["layout"]
+        if not isinstance(layout, dict) or set(layout) - {"roads", "buildings"}:
+            raise ValueError("Invalid topology.layout")
+        for road in layout.get("roads", []):
+            if not isinstance(road, dict) or not isinstance(road.get("points_m"), list) or len(road["points_m"]) < 2:
+                raise ValueError("Invalid road overlay")
+            for pt in road["points_m"]:
+                if not isinstance(pt, list) or len(pt) != 2:
+                    raise ValueError("Road point requires two coordinates")
+                for coord in pt:
+                    number(coord, -1_000_000, 1_000_000)
+            if "width_m" in road:
+                number(road["width_m"], 0.1, 1000)
+        for building in layout.get("buildings", []):
+            if not isinstance(building, dict) or not {"x_m", "y_m", "width_m", "height_m"} <= building.keys():
+                raise ValueError("Invalid building overlay")
+            number(building["x_m"], -1_000_000, 1_000_000)
+            number(building["y_m"], -1_000_000, 1_000_000)
+            number(building["width_m"], 0.1, 1_000_000)
+            number(building["height_m"], 0.1, 1_000_000)
+
+
+def _validate_x2_links(links, cell_ids):
+    if not isinstance(links, list):
+        raise ValueError("x2_links must be a list")
+    seen = set()
+    for pair in links:
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError("Each X2 link must be a [cell_a, cell_b] pair")
+        a, b = pair
+        if a not in cell_ids or b not in cell_ids:
+            raise ValueError(f"X2 link references unknown cell: {pair!r}")
+        if a == b:
+            raise ValueError(f"X2 self-link is not allowed: {a!r}")
+        edge = frozenset((a, b))
+        if edge in seen:
+            raise ValueError(f"Duplicate X2 link: {pair!r}")
+        seen.add(edge)
 
 
 def identifier(value):
@@ -61,14 +114,17 @@ def identifier(value):
 
 
 def resolve(scenario):
+    from .topology import CELL_CLASSES
     s = fields(copy.deepcopy(scenario), {
         "traffic": {}, "traffic_groups": None, "warmup_s": 0, "association": "fixed",
         "scheduler": "maxci", "channel": {"type": "builtin"},
         "interference": {"model": "native"},
+        "topology": None, "x2_links": None,
         "metrics": ["packets_sent", "packets_received", "packet_delay"],
     }, ("schema_version", "duration_ns", "seeds", "carrier", "cells", "ues"))
-    if s["traffic_groups"] is None:
-        s.pop("traffic_groups")
+    for optional_key in ("traffic_groups", "topology", "x2_links"):
+        if s[optional_key] is None:
+            s.pop(optional_key)
     integer(s["schema_version"], 1, 1)
     integer(s["duration_ns"], 2, 9 * 10**18)
     if not isinstance(s["seeds"], list) or not s["seeds"]:
@@ -89,8 +145,27 @@ def resolve(scenario):
         if not isinstance(nodes, list) or not 1 <= len(nodes) <= 1000:
             raise ValueError(f"Expected 1–1000 {group}")
         for index, node in enumerate(nodes):
-            node = fields(node, {} if group == "cells" else {"velocity_mps": [0, 0, 0]},
-                          ("id", "position_m") + (("serving_cell",) if group == "ues" else ()))
+            if group == "cells":
+                node = fields(node, {"cell_class": None, "tx_power_dbm": None, "antenna_gain_dbi": None},
+                              ("id", "position_m"))
+                cell_class = node["cell_class"]
+                if cell_class is not None:
+                    if cell_class not in CELL_CLASSES:
+                        raise ValueError(f"Unknown cell class: {cell_class!r}")
+                    spec = CELL_CLASSES[cell_class]
+                    if node["tx_power_dbm"] is None:
+                        node["tx_power_dbm"] = spec["tx_power_dbm"]
+                    if node["antenna_gain_dbi"] is None:
+                        node["antenna_gain_dbi"] = spec["antenna_gain_dbi"]
+                for opt in ("cell_class", "tx_power_dbm", "antenna_gain_dbi"):
+                    if node[opt] is None:
+                        node.pop(opt)
+                if "tx_power_dbm" in node:
+                    number(node["tx_power_dbm"], -10, 60)
+                if "antenna_gain_dbi" in node:
+                    number(node["antenna_gain_dbi"], -10, 30)
+            else:
+                node = fields(node, {"velocity_mps": [0, 0, 0]}, ("id", "position_m", "serving_cell"))
             nodes[index] = node
             identifier(node["id"])
             if node["id"] in ids:
@@ -103,18 +178,31 @@ def resolve(scenario):
                     raise ValueError(f"{key} requires three coordinates")
                 for coordinate in node[key]:
                     number(coordinate, -1000000, 1000000)
+            if group == "cells" and node["position_m"][2] < 0:
+                raise ValueError("Cell height must be nonnegative")
             if group == "ues":
                 if node["serving_cell"] not in [c["id"] for c in s["cells"]]:
                     raise ValueError("Unknown serving cell")
                 for position, velocity in zip(node["position_m"], node["velocity_mps"]):
                     number(position + velocity * s["duration_ns"] / 1e9, -1000000, 1000000)
+    cell_positions = [c["position_m"] for c in s["cells"]]
+    for i in range(len(cell_positions)):
+        for j in range(i + 1, len(cell_positions)):
+            if math.dist(cell_positions[i], cell_positions[j]) == 0:
+                raise ValueError("Cells must not share identical 3D coordinates")
+    if "topology" in s:
+        _validate_topology(s["topology"])
+    if "x2_links" in s:
+        _validate_x2_links(s["x2_links"], {c["id"] for c in s["cells"]})
     if s["association"] not in ("fixed", "handover"):
         raise ValueError("Unknown association model")
     if s["scheduler"] not in ("maxci", "pf"):
         raise ValueError("Unknown scheduler")
     if s["association"] == "handover":
-        if len(s["cells"]) != 2 or not any(any(ue["velocity_mps"]) for ue in s["ues"]):
-            raise ValueError("Handover requires two cells and a moving UE")
+        if len(s["cells"]) < 2 or not any(any(ue["velocity_mps"]) for ue in s["ues"]):
+            raise ValueError("Handover requires at least two cells and a moving UE")
+        if "x2_links" in s and not s["x2_links"]:
+            raise ValueError("Handover requires at least one X2 link")
     t = s["traffic"] = fields(s["traffic"], {
         "packet_bytes": 512, "interval_ns": min(20_000_000, s["duration_ns"]),
         "start_ns": min(100_000_000, s["duration_ns"] // 2), "stop_ns": s["duration_ns"],
@@ -189,10 +277,24 @@ def ini(s, seed):
     if s["scheduler"] == "pf":
         lines += [f'**.mac.schedulingDiscipline{link} = "PF"' for link in ("Dl", "Ul")]
     if handover:
-        lines.extend(["*.gnb[*].numX2Apps = 1",
-                      "*.gnb[*].x2App[*].server.localPort = 5000",
-                      '*.gnb[0].x2App[0].client.connectAddress = "gnb[1]%x2ppp0"',
-                      '*.gnb[1].x2App[0].client.connectAddress = "gnb[0]%x2ppp0"'])
+        from .topology import derive_x2_links
+        cell_index = {cell["id"]: i for i, cell in enumerate(s["cells"])}
+        links = s.get("x2_links") or derive_x2_links(s["cells"])
+        neighbors = [[] for _ in s["cells"]]
+        for a, b in links:
+            ia, ib = cell_index[a], cell_index[b]
+            neighbors[ia].append(ib)
+            neighbors[ib].append(ia)
+        for adj in neighbors:
+            adj.sort()
+        for i, adj in enumerate(neighbors):
+            lines.append(f"*.gnb[{i}].numX2Apps = {len(adj)}")
+            for k, j in enumerate(adj):
+                peer_gate = i if i < j else i - 1
+                peer_app = neighbors[j].index(i)
+                lines.append(f"*.gnb[{i}].x2App[{k}].server.localPort = {5000 + k}")
+                lines.append(f'*.gnb[{i}].x2App[{k}].client.connectAddress = "gnb[{j}]%x2ppp{peer_gate}"')
+                lines.append(f"*.gnb[{i}].x2App[{k}].client.connectPort = {5000 + peer_app}")
     if s["channel"]["type"] == "trace":
         lines += ["**.shadowing = false", "**.fading = false", "**.antennaGainUe = 0dBi",
                   "**.antennGainEnB = 0dBi", "**.antennGainMicro = 0dBi", "**.cable_loss = 0dB",
@@ -203,6 +305,12 @@ def ini(s, seed):
             lines += [f"{prefix}.mobility.initial{axis} = {value}m"
                       for axis, value in zip("XYZ", node["position_m"])]
             if name == "gnb":
+                if "tx_power_dbm" in node:
+                    lines.append(f"{prefix}.cellularNic.phy.txPower = {node['tx_power_dbm']}dBm")
+                if "antenna_gain_dbi" in node and s["channel"]["type"] != "trace":
+                    gain_param = ("antennGainMicro" if node.get("cell_class") in ("micro", "pico", "femto")
+                                  else "antennGainEnB")
+                    lines.append(f"{prefix}.cellularNic.channelModel[0].{gain_param} = {node['antenna_gain_dbi']}dBi")
                 continue
             vx, vy, vz = node["velocity_mps"]
             speed = math.hypot(vx, vy, vz)
