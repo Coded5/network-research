@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from .runner import TERMINAL
 from .scenario import DEFAULT_INTERFERENCE_W, DEFAULT_RICIAN_K_DB, INTERFERENCE_MODELS, METRICS
+from .topology import CELL_CLASSES, generate_topology, list_templates
 
 ASSETS = Path(__file__).with_name("gui_assets")
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -58,7 +59,19 @@ def handler(runner, workspace):
                 return {"scenario": runner.validate(json.loads((ASSETS / "reference.json").read_text())),
                         "metrics": list(METRICS),
                         "interference_models": list(INTERFERENCE_MODELS),
-                        "interference_defaults": {"constant_w": DEFAULT_INTERFERENCE_W, "k_db": DEFAULT_RICIAN_K_DB}}
+                        "interference_defaults": {"constant_w": DEFAULT_INTERFERENCE_W, "k_db": DEFAULT_RICIAN_K_DB},
+                        "cell_classes": CELL_CLASSES,
+                        "templates": list_templates()}
+            if not write and path == "/api/templates":
+                return {"templates": list_templates(), "cell_classes": CELL_CLASSES}
+            if write and (tmpl := re.fullmatch(r"/api/templates/([a-z0-9-]+)/generate", path)):
+                size = int(self.headers.get("Content-Length", "0"))
+                if self.headers.get_content_type() != "application/json" or not 0 < size <= 100_000:
+                    raise ValueError("Expected JSON template parameters")
+                params = json.loads(self.rfile.read(size))
+                if not isinstance(params, dict):
+                    raise ValueError("Template parameters must be a JSON object")
+                return generate_topology(tmpl[1], params)
             if not write and path == "/api/runs":
                 statuses = sorted(runner.root.glob("*/status.json"), key=lambda p: p.stat().st_mtime,
                                   reverse=True)

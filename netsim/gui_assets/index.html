@@ -11,7 +11,7 @@
 <header><h1>Network Simulation</h1><button id="build">Scenario builder</button><select id="history" aria-label="Run history"><option value="">Run history</option></select></header>
 <main>
 <section class="stage" aria-label="Network map">
-<div class="bar"><h2 id="map-title">Scenario map</h2><span>■ gNB &nbsp; ● UE &nbsp; ┄ Planned route</span></div>
+<div class="bar"><h2 id="map-title">Scenario map</h2><span class="legend">▲ Macro &nbsp; ■ Micro &nbsp; ◆ Pico &nbsp; ◉ Femto &nbsp; ● UE &nbsp; ┄ Route</span><label class="inline-toggle"><input id="show-coverage" type="checkbox" checked> Coverage</label></div>
 <canvas id="map" aria-label="XY topology preview. Use the inspector to edit positions with the keyboard."></canvas>
 <p id="interference-map-note" hidden>Pink rings mark positive interference in each UE’s latest recorded reception sample at or before replay time. Labels show total interference power per RB. Select interference_power in Series to inspect its sample times.</p>
 <div id="playback" hidden><button id="play">Play</button><label>Simulation time <input id="time" type="range" min="0" value="0"></label><output id="clock"></output><label>Speed <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>×</label></div>
@@ -19,7 +19,13 @@
 <aside>
 <section id="editor">
 <h2>Inspector</h2>
-<div class="actions"><button id="add-cell">Add gNB</button><button id="add-ue">Add UE</button></div>
+<div id="palette" class="palette" aria-label="Drag or click to add cell towers">
+<button class="tower-chip" data-class="macro" draggable="true" title="Drag onto map or click to add a Macro gNB">▲ Macro</button>
+<button class="tower-chip" data-class="micro" draggable="true" title="Drag onto map or click to add a Micro gNB">■ Micro</button>
+<button class="tower-chip" data-class="pico" draggable="true" title="Drag onto map or click to add a Pico gNB">◆ Pico</button>
+<button class="tower-chip" data-class="femto" draggable="true" title="Drag onto map or click to add a Femto gNB">◉ Femto</button>
+<button id="add-ue">+ UE</button>
+</div>
 <div id="fields"></div>
 <div class="actions"><button id="import">Import JSON</button><input type="file" id="file" accept=".json,application/json" hidden><button id="export">Export JSON</button><button id="validate">Validate</button><button id="run" class="primary">Run simulation</button></div>
 </section>

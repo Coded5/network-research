@@ -42,6 +42,11 @@ def main():
     profile.add_argument("--ues", type=int, default=10)
     profile.add_argument("--arrival", choices=["periodic", "poisson"], default="periodic")
     profile.add_argument("--high-load", action="store_true")
+    topo = sub.add_parser("topology-scenario")
+    topo.add_argument("scenario")
+    topo.add_argument("output", type=Path)
+    topo.add_argument("--template", required=True)
+    topo.add_argument("--param", action="append", default=[], help="key=value template parameter")
     trace = sub.choices["trace"]
     trace.add_argument("output", type=Path)
     trace.add_argument("--scene", type=Path)
@@ -60,6 +65,20 @@ def main():
             from .traffic import profile_scenario
             scenario = resolve(profile_scenario(load(args.scenario), args.ues,
                                                 arrival=args.arrival, high_load=args.high_load))
+            args.output.write_text(canonical(scenario))
+            return 0
+        if args.command == "topology-scenario":
+            from .topology import apply_topology
+            params = {}
+            for item in args.param:
+                if "=" not in item:
+                    raise ValueError(f"Expected key=value parameter, got {item!r}")
+                key, raw = item.split("=", 1)
+                try:
+                    params[key] = json.loads(raw)
+                except json.JSONDecodeError:
+                    params[key] = raw
+            scenario = resolve(apply_topology(load(args.scenario), args.template, params))
             args.output.write_text(canonical(scenario))
             return 0
         if args.command == "validate":
