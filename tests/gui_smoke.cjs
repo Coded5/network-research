@@ -28,6 +28,11 @@ async function smoke() {
         assert.equal(await checked.count(), 0);
         await click("Record all");
         assert.equal(await checked.count(), 7);
+        await click("Beam management");
+        await page.locator("#settings article:visible select").selectOption("sweep");
+        await page.getByLabel("Sweep period (ms)").fill("50");
+        await click("Recorded metrics");
+        assert.equal(await checked.count(), 9);
         await click("Traffic");
         assert.equal(await page.getByLabel("Stop (s)").inputValue(), "3.5");
         await click("Use traffic groups");
@@ -48,11 +53,17 @@ async function smoke() {
         await page.keyboard.press("Escape");
         await click("walker");
         await page.locator("#path-details").filter({hasText: "Gain"}).waitFor();
+        await click("west");
+        await page.getByLabel("Beam boresight (deg)").fill("90");
+        await click("walker");
         await page.locator("#heat-key strong").filter({hasText: "Change vs free space"}).waitFor();
         const request = page.waitForRequest("**/api/validate");
         await click("Validate");
         const scenario = (await request).postDataJSON();
         assert.equal(scenario.channel.type, "obstacle");
+        assert.deepEqual(scenario.beam, {model: "sweep", rows: 8, cols: 8, beams: 16,
+            sweep_period_ns: 50000000, boresight_deg: {west: 90}});
+        assert.equal(scenario.metrics.length, 10);
         assert.equal(scenario.obstacles[0].reflectivity, .6);
         assert.equal(scenario.obstacles[0].points_m.length, 3);
         assert.equal(scenario.duration_ns, 3500000000);
@@ -63,6 +74,7 @@ async function smoke() {
         const csv = `run_id,seed,entity_id,peer_id,metric,time_ns,value,unit,direction
 a,17,walker,west,interference_power,250000000,0,W/RB,downlink
 a,17,walker,west,interference_power,500000000,1e-12,W/RB,downlink
+a,17,walker,west,beam_index,500000000,7,index,
 a,17,walker,,serving_cell,500000000,east,cell_id,
 a,17,walker,,packet_delay,500000000,0.003,s,downlink`;
         await page.route("**/api/runs", route => route.fulfill({json: [status]}));
@@ -79,6 +91,7 @@ a,17,walker,,packet_delay,500000000,0.003,s,downlink`;
         await page.keyboard.press("ArrowRight");
         assert.match(await inspector.innerText(), /1.00e-12 W\/RB/);
         assert.match(await inspector.innerText(), /east/);
+        assert.match(await inspector.innerText(), /7 index/);
         assert.match(await inspector.innerText(), /3 ms/);
         await page.click("#previous");
         assert.doesNotMatch(await inspector.innerText(), /east/);

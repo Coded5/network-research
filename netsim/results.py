@@ -5,7 +5,7 @@ import re
 import sys
 from decimal import Decimal
 
-from .scenario import INTERFERENCE_METRICS, METRICS
+from .scenario import BEAM_METRICS, INTERFERENCE_METRICS, METRICS
 from .traffic import endpoints, expand
 
 COLUMNS = ["run_id", "seed", "entity_id", "peer_id", "metric", "time_ns", "value", "unit", "direction"]
@@ -13,7 +13,7 @@ COLUMNS = ["run_id", "seed", "entity_id", "peer_id", "metric", "time_ns", "value
 csv.field_size_limit(sys.maxsize)
 
 
-def normalize(export, output, run_id, seed, scenario, radio=None, interference=None):
+def normalize(export, output, run_id, seed, scenario, radio=None, interference=None, beam=None):
     found = set()
     senders, sinks = {}, {}
     for flow in expand(scenario):
@@ -72,6 +72,17 @@ def normalize(export, output, run_id, seed, scenario, radio=None, interference=N
             with interference.open(newline="") as stream:
                 for time, tx, rx, _rb_count, power, sinr in csv.reader(stream):
                     for metric, value in (("interference_power", power), ("data_sinr", sinr)):
+                        if metric in selected:
+                            writer.writerow([run_id, seed, ues[rx], cells[tx], metric, time,
+                                             value, METRICS[metric][1], ""])
+                            found.add(metric)
+        selected = BEAM_METRICS.keys() & set(scenario["metrics"])
+        if selected and beam and beam.exists():
+            cells = {f"gnb[{index}]": cell["id"] for index, cell in enumerate(scenario["cells"])}
+            ues = {f"ue[{index}]": ue["id"] for index, ue in enumerate(scenario["ues"])}
+            with beam.open(newline="") as stream:
+                for time, tx, rx, index, gain in csv.reader(stream):
+                    for metric, value in (("beam_gain", gain), ("beam_index", index)):
                         if metric in selected:
                             writer.writerow([run_id, seed, ues[rx], cells[tx], metric, time,
                                              value, METRICS[metric][1], ""])

@@ -79,8 +79,8 @@ function obstacleCreate(shape, center, width, depth, points) {
     const priorChannel = draft.channel?.type;
     draft.obstacles.push(o); selected = o;
     if (["builtin", "friis"].includes(priorChannel)) {
-        if (availableMetrics().every(key => draft.metrics.includes(key))) draft.metrics = [...metricNames];
         draft.channel = autoChannel("obstacle");
+        syncMetrics(["received_power"]);
     }
     checkpoint();
     if (!priorChannel || priorChannel === "builtin" || priorChannel === "friis")

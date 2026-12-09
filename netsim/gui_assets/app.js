@@ -112,6 +112,10 @@ function action(id, callback) {
         try { await callback(); } catch (error) { by("notice").textContent = error.message; }
     };
 }
+function beamFill(beam) {
+    return beam.model === "none" ? {model: "none"}
+        : {rows: 8, cols: 8, beams: 16, sweep_period_ns: Math.min(20000000, draft.duration_ns), boresight_deg: {}, ...beam};
+}
 function element(tag, text, parent) {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -281,6 +285,8 @@ async function applySelectedTemplate() {
     draft.x2_links = generated.x2_links;
     draft.topology = generated.topology;
     const cellIds = new Set(draft.cells.map(c => c.id));
+    for (const id of Object.keys(draft.beam.boresight_deg || {}))
+        if (!cellIds.has(id)) delete draft.beam.boresight_deg[id];
     for (const ue of draft.ues) {
         if (!cellIds.has(ue.serving_cell)) {
             let best = draft.cells[0], bestDist = Infinity;
@@ -391,6 +397,8 @@ function renderEditor() {
                 if (draft.x2_links) {
                     draft.x2_links = draft.x2_links.map(pair => pair.map(id => id === old ? node.id : id));
                 }
+                const angles = draft.beam.boresight_deg;
+                if (angles?.[old] != null) { angles[node.id] = angles[old]; delete angles[old]; }
             }
             old = node.id;
             renderObjects(); draw();
@@ -431,6 +439,13 @@ function renderEditor() {
                 else node.antenna_gain_dbi = gainInput.valueAsNumber;
                 markCustomTopology(); draw();
             };
+            if (draft.beam.model !== "none") {
+                const facing = {deg: draft.beam.boresight_deg[node.id] ?? 0};
+                field(group, "Beam boresight (deg)", facing, "deg", null, () => {
+                    draft.beam.boresight_deg[node.id] = facing.deg;
+                    draw();
+                });
+            }
         }
         for (const [key, title] of [["position_m", "Position (m)"], ["velocity_mps", "Velocity (m/s)"]]) {
             if (!node[key]) continue;
@@ -486,6 +501,7 @@ function removeSelected() {
     }
     list.splice(list.indexOf(node), 1);
     if (isCell) {
+        delete draft.beam.boresight_deg?.[node.id];
         if (draft.x2_links) draft.x2_links = draft.x2_links.filter(p => !p.includes(node.id));
         markCustomTopology();
     }
@@ -542,11 +558,9 @@ function renderSettings() {
     const models = {builtin: "Simu5G built-in", friis: "Friis · free space", obstacle: "Obstacle-aware", sionna: "Sionna RT · optional", trace: "External trace"};
     const model = field(channel, "Model", draft.channel, "type", Object.keys(models), () => {
         const type = draft.channel.type;
-        if (type === "builtin") draft.metrics = draft.metrics.filter(key => key !== "received_power");
-        else if (metricNames.every(name => name === "received_power" || draft.metrics.includes(name)) && !draft.metrics.includes("received_power"))
-            draft.metrics.push("received_power");
         draft.channel = type === "trace" ? {type, csv: "", manifest: "", no_path_floor_db: -300} :
             type === "builtin" ? {type} : autoChannel(type);
+        syncMetrics(["received_power"]);
         renderEditor();
     });
     for (const option of model.options) {
@@ -590,13 +604,26 @@ function renderSettings() {
     if (draft.interference.model === "rician") {
         field(interference, "Rician K-factor (dB)", draft.interference, "k_db");
     }
+    const beam = panel("Beam management", "Steers each cell’s downlink with an antenna array. The beam gain replaces the cell’s antenna gain. Set each cell’s boresight in its properties.");
+    field(beam, "Model", draft.beam, "model", ["none", "ideal", "codebook", "sweep"], () => {
+        draft.beam = beamFill(draft.beam);
+        syncMetrics(["beam_gain", "beam_index"]);
+        renderEditor();
+    });
+    if (draft.beam.model !== "none") {
+        for (const [key, title] of [["rows", "Array rows"], ["cols", "Array columns"], ["beams", "Codebook beams"]]) {
+            const input = field(beam, title, draft.beam, key);
+            input.min = input.step = "1";
+        }
+        field(beam, "Sweep period (ms)", draft.beam, "sweep_period_ns", null, draw, 1e6);
+    }
     const scheduling = panel("Scheduling", "MaxCI prioritizes the best channel. Proportional fair balances channel quality and past throughput.");
     const scheduler = field(scheduling, "Scheduler", draft, "scheduler", ["maxci", "pf"]);
     scheduler.options[0].text = "MaxCI";
     scheduler.options[1].text = "Proportional fair";
     const handover = panel("Handover", "Handover needs multiple cells and a moving UE. Edit X2 neighbors in each cell’s properties.");
     field(handover, "Association", draft, "association", ["fixed", "handover"]);
-    const metrics = panel("Recorded metrics", "All available measurements are on by default. Received power requires a gain trace.");
+    const metrics = panel("Recorded metrics", "All available measurements are on by default. Received power requires a gain trace. Beam metrics require a beam model.");
     const actions = element("div", "", metrics);
     actions.className = "actions";
     for (const title of ["Record all", "Clear all"]) {
@@ -616,7 +643,14 @@ function renderSettings() {
     }
 }
 function availableMetrics() {
-    return metricNames.filter(key => key !== "received_power" || draft.channel.type !== "builtin");
+    return metricNames.filter(key => key === "received_power" ? draft.channel.type !== "builtin"
+        : !key.startsWith("beam_") || draft.beam.model !== "none");
+}
+// Drop metrics the scenario can no longer record. Add newly available ones if everything else is on.
+function syncMetrics(changed) {
+    const available = availableMetrics();
+    const all = available.every(key => changed.includes(key) || draft.metrics.includes(key));
+    draft.metrics = all ? available : draft.metrics.filter(key => available.includes(key));
 }
 function surface(canvas) {
     const {width, height} = canvas.getBoundingClientRect();
@@ -762,6 +796,15 @@ function draw() {
         if (cell) line(position(ue, clock), cell.position_m, "#aabed5", [3, 4]);
         if (run && by("overlay").value === "mobility")
             line(ue.position_m, position(ue, clock), "#ffb865", []);
+        const beam = run && latest(ue.id, "beam_index");
+        const source = beam && scenario.cells.find(c => c.id === beam.peer_id);
+        if (source) {
+            const [cx, cy] = source.position_m, [ux, uy] = position(ue, clock), {beams, boresight_deg} = scenario.beam;
+            const azimuth = beam.value < 0 ? Math.atan2(uy - cy, ux - cx)
+                : ((boresight_deg[source.id] ?? 0) - 60 + 120 * (beam.value + .5) / beams) * Math.PI / 180;
+            const length = Math.hypot(ux - cx, uy - cy);
+            line(source.position_m, [cx + length * Math.cos(azimuth), cy + length * Math.sin(azimuth)], "#b197fc", []);
+        }
     }
     function marker(node, x, y, color, symbol, title) {
         const active = run ? node.id === by("device").value : page === "builder" && node === selected;
