@@ -199,3 +199,46 @@ The 1000-device run takes about five minutes, so raise the time limit:
 ```sh
 python3 -m netsim.cli --timeout-s 1800 run scenarios/papers/3gpp-mtc-beta-1000.json
 ```
+
+## Beam management
+
+Set the top-level `beam` object to steer each gNB's downlink with an antenna
+array. Omit it, or set `"model": "none"`, to keep the previous behavior.
+
+```json
+"beam": {"model": "sweep", "rows": 8, "cols": 8, "beams": 16,
+         "sweep_period_ns": 20000000, "boresight_deg": {"east": 180}}
+```
+
+| `model` | Beam choice |
+|---|---|
+| `none` | No beamforming. This is the default |
+| `ideal` | Points exactly at the UE in every calculation |
+| `codebook` | Best of `beams` fixed azimuth beams across a 120° sector, in every calculation |
+| `sweep` | Codebook choice made once per `sweep_period_ns` window and held, so it goes stale while the UE moves |
+
+Each gNB has a `rows` × `cols` half-wavelength planar array with the 3GPP
+TR 38.901 element pattern, which peaks at 8 dBi. Peak beam gain is
+8 + 10·log10(rows·cols) dBi, which is 26.1 dBi for 8×8. The panel faces
+`boresight_deg[cell]`, measured from the +x axis. The default is 0. The beam
+gain replaces the gNB antenna gain, so `antennGainEnB` is set to 0 dBi. It
+applies to the serving downlink signal for data and CQI, and to RSRP. It also
+applies to each interfering gNB, which points at the UE it last served.
+
+Rebuild with `make cpp` to install the hook. Then run the pilot, in which one
+UE walks across the beams of the west cell:
+
+```sh
+python -m netsim.cli run scenarios/beam-pilot.json
+```
+
+Request `beam_gain` (dB) and `beam_index` to export one row per downlink data
+reception, with the UE as entity and the serving cell as peer. `beam_index` is
+−1 for `ideal`. For `sweep`, `manifest.json` reports `beam_overhead`. This is
+the share of resources an SSB burst would occupy, counting 4 symbols × 20 RBs
+per beam in each sweep period. It is not subtracted from throughput.
+
+Beam directions are geometric. Simu5G's channel has one gain per link, so
+beams see no multipath angles. Each UE gets one beam, with no MU-MIMO. Beams
+apply to the downlink only. Beam failure recovery and scheduled sweep
+overhead are not modeled. Section 2.10 of `IMPLEMENTATION.md` gives the design.

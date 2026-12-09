@@ -33,6 +33,7 @@ manifest = {
     "binary_sha256": hashes,
     "trace_channel": True,
     "interference_models": True,
+    "beam_models": True,
 }
 out = Path("build/native/build.json")
 temporary = out.with_suffix(".tmp")

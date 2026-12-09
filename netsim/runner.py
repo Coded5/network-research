@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .results import normalize
-from .scenario import INTERFERENCE_METRICS, MODEL, canonical, digest, ini, resolve
+from .scenario import INTERFERENCE_METRICS, MODEL, beam_overhead, canonical, digest, ini, resolve
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
@@ -59,6 +59,8 @@ class Runner:
         observes_interference = INTERFERENCE_METRICS.keys() & set(scenario["metrics"])
         if (model != "native" or observes_interference) and not build.get("interference_models"):
             raise ValueError("Resolved build lacks the interference hook. Run make cpp to rebuild.")
+        if scenario["beam"]["model"] != "none" and not build.get("beam_models"):
+            raise ValueError("Resolved build lacks the beam hook. Run make cpp to rebuild.")
         run_id = uuid.uuid4().hex
         path = self._path(run_id)
         path.mkdir(parents=True)
@@ -110,6 +112,7 @@ class Runner:
                 raise ValueError(f"Original input changed: {name}")
         scenario = json.loads((parent / "scenario.json").read_text())
         scenario.setdefault("interference", {"model": "native"})
+        scenario.setdefault("beam", {"model": "none"})
         if scenario["channel"]["type"] == "trace":
             for key in ("csv", "manifest"):
                 scenario["channel"][key] = str(parent / scenario["channel"][key])
@@ -175,6 +178,17 @@ class Runner:
                 env["NETWORK_SIM_CONSTANT_W"] = str(interference["constant_w"])
             elif interference["model"] == "rician":
                 env["NETWORK_SIM_RICIAN_K_DB"] = str(interference["k_db"])
+            for key in ("", "_ROWS", "_COLS", "_COUNT", "_PERIOD_NS", "_BORESIGHT", "_CSV"):
+                env.pop(f"NETWORK_SIM_BEAM{key}", None)
+            beam = scenario["beam"]
+            if beam["model"] != "none":
+                env.update(NETWORK_SIM_BEAM=beam["model"], NETWORK_SIM_BEAM_ROWS=str(beam["rows"]),
+                           NETWORK_SIM_BEAM_COLS=str(beam["cols"]), NETWORK_SIM_BEAM_COUNT=str(beam["beams"]),
+                           NETWORK_SIM_BEAM_PERIOD_NS=str(beam["sweep_period_ns"]),
+                           NETWORK_SIM_BEAM_BORESIGHT=",".join(
+                               str(beam["boresight_deg"].get(cell["id"], 0)) for cell in scenario["cells"]))
+                if beam["model"] == "sweep":
+                    manifest["beam_overhead"] = beam_overhead(scenario)
             observe = INTERFERENCE_METRICS.keys() & set(scenario["metrics"])
             env[build.get("library_path_env", "LD_LIBRARY_PATH")] = os.pathsep.join(build["library_paths"])
             ned_paths = os.pathsep.join([str(path / "inputs"), *build["ned_paths"]])
@@ -188,6 +202,8 @@ class Runner:
                 env["NETWORK_SIM_FADING_SEED"] = str(seed)
                 if observe:
                     env["NETWORK_SIM_INTERFERENCE_CSV"] = str(attempt / "interference.csv")
+                if beam["model"] != "none":
+                    env["NETWORK_SIM_BEAM_CSV"] = str(attempt / "beam.csv")
                 if scenario["channel"]["type"] == "trace":
                     env["NETWORK_SIM_TRACE"] = str(attempt / "native-gain.csv")
                     env["NETWORK_SIM_RADIO"] = str(attempt / "radio.csv")
@@ -206,7 +222,7 @@ class Runner:
                               attempt, attempt / "export.log", env, cancelled)
                 entry["unavailable_metrics"] = normalize(
                     attempt / "raw.csv", attempt / "metrics.csv", run_id, seed, scenario,
-                    attempt / "radio.csv", attempt / "interference.csv")
+                    attempt / "radio.csv", attempt / "interference.csv", attempt / "beam.csv")
                 if "traffic_groups" in scenario:
                     from .traffic_results import summarize
                     summary = summarize(attempt / "raw.csv", scenario)

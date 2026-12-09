@@ -14,6 +14,8 @@ INTERFERENCE_METRICS = {
     "interference_power": ("dataInterferencePower", "W/RB"),
     "data_sinr": ("dataSinr", "dB"),
 }
+BEAM_MODELS = ("none", "ideal", "codebook", "sweep")
+BEAM_METRICS = {"beam_gain": ("beamGain", "dB"), "beam_index": ("beamIndex", "index")}
 DEFAULT_INTERFERENCE_W = 7.421385111344156e-15
 DEFAULT_RICIAN_K_DB = 6.0
 METRICS = {"packets_sent": ("packetSent:count", "packet"),
@@ -21,7 +23,7 @@ METRICS = {"packets_sent": ("packetSent:count", "packet"),
            "packet_delay": ("endToEndDelay:vector", "s"),
            "serving_cell": ("servingCell:vector", "cell_id"),
            "serving_sinr": ("rcvdSinrDl:vector", "dB"),
-           "received_power": ("traceReceivedPower", "dBm"), **INTERFERENCE_METRICS}
+           "received_power": ("traceReceivedPower", "dBm"), **INTERFERENCE_METRICS, **BEAM_METRICS}
 
 
 def digest(path):
@@ -118,7 +120,7 @@ def resolve(scenario):
     s = fields(copy.deepcopy(scenario), {
         "traffic": {}, "traffic_groups": None, "warmup_s": 0, "association": "fixed",
         "scheduler": "maxci", "channel": {"type": "builtin"},
-        "interference": {"model": "native"},
+        "interference": {"model": "native"}, "beam": {"model": "none"},
         "topology": None, "x2_links": None,
         "metrics": ["packets_sent", "packets_received", "packet_delay"],
     }, ("schema_version", "duration_ns", "seeds", "carrier", "cells", "ues"))
@@ -240,11 +242,33 @@ def resolve(scenario):
     else:
         interference = fields(interference, {}, ("model",))
     s["interference"] = interference
+    beam = s["beam"]
+    if not isinstance(beam, dict) or beam.get("model") not in BEAM_MODELS:
+        raise ValueError("Unknown beam model")
+    if beam["model"] != "none":
+        beam = fields(beam, {"rows": 8, "cols": 8, "beams": 16, "boresight_deg": {},
+                             "sweep_period_ns": min(20_000_000, s["duration_ns"])}, ("model",))
+        integer(beam["rows"], 1, 64)
+        integer(beam["cols"], 1, 64)
+        integer(beam["beams"], 1, 256)
+        integer(beam["sweep_period_ns"], 1, s["duration_ns"])
+        if not isinstance(beam["boresight_deg"], dict) or beam["boresight_deg"].keys() - {c["id"] for c in s["cells"]}:
+            raise ValueError("boresight_deg must map cell IDs to angles")
+        for angle in beam["boresight_deg"].values():
+            number(angle, -360, 360)
+    else:
+        beam = fields(beam, {}, ("model",))
+    s["beam"] = beam
 
     number(s["warmup_s"], 0, s["duration_ns"] / 1e9)
     from .traffic import expand
     expand(s)
     return s
+
+
+def beam_overhead(s):
+    bands = s["carrier"]["bandwidth_hz"] // 180_000
+    return s["beam"]["beams"] * 4 * min(20, bands) / (14 * s["beam"]["sweep_period_ns"] / 1e6 * bands)
 
 
 def ini(s, seed):
@@ -295,10 +319,13 @@ def ini(s, seed):
                 lines.append(f"*.gnb[{i}].x2App[{k}].server.localPort = {5000 + k}")
                 lines.append(f'*.gnb[{i}].x2App[{k}].client.connectAddress = "gnb[{j}]%x2ppp{peer_gate}"')
                 lines.append(f"*.gnb[{i}].x2App[{k}].client.connectPort = {5000 + peer_app}")
+    beams = s["beam"]["model"] != "none"
     if s["channel"]["type"] == "trace":
         lines += ["**.shadowing = false", "**.fading = false", "**.antennaGainUe = 0dBi",
                   "**.antennGainEnB = 0dBi", "**.antennGainMicro = 0dBi", "**.cable_loss = 0dB",
                   "**.d2d_interference = false"]
+    elif beams:
+        lines.append("**.antennGainEnB = 0dBi")
     for name, nodes in (("gnb", s["cells"]), ("ue", s["ues"])):
         for i, node in enumerate(nodes):
             prefix = f"*.{name}[{i}]"
@@ -307,7 +334,7 @@ def ini(s, seed):
             if name == "gnb":
                 if "tx_power_dbm" in node:
                     lines.append(f"{prefix}.cellularNic.phy.txPower = {node['tx_power_dbm']}dBm")
-                if "antenna_gain_dbi" in node and s["channel"]["type"] != "trace":
+                if "antenna_gain_dbi" in node and s["channel"]["type"] != "trace" and not beams:
                     gain_param = ("antennGainMicro" if node.get("cell_class") in ("micro", "pico", "femto")
                                   else "antennGainEnB")
                     lines.append(f"{prefix}.cellularNic.channelModel[0].{gain_param} = {node['antenna_gain_dbi']}dBi")

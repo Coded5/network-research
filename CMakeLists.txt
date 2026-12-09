@@ -7,3 +7,6 @@ add_test(NAME trace_boundaries COMMAND trace_table_test)
 
 add_executable(interference_test native/interference_test.cpp)
 add_test(NAME interference_models COMMAND interference_test)
+
+add_executable(beam_test native/beam_test.cpp)
+add_test(NAME beam_models COMMAND beam_test)

@@ -137,3 +137,36 @@ Path("raw.csv").write_text("type,module,name,value,vectime,vecvalue\\n")
             self.scenario["interference"] = interference
             with self.assertRaises(ValueError):
                 resolve(self.scenario)
+
+    def test_beam_env_and_rejection(self):
+        self.scenario["beam"] = {"model": "sweep", "boresight_deg": {"east": 180}}
+        self.scenario["metrics"] = ["beam_gain"]
+        simulator = self.fake("beam-simulator", '''
+import os
+assert os.environ["NETWORK_SIM_BEAM"] == "sweep"
+assert os.environ["NETWORK_SIM_BEAM_BORESIGHT"] == "0,180"
+assert os.environ["NETWORK_SIM_BEAM_CSV"].endswith("beam.csv")
+Path("native.sca").write_text("scalar evidence")
+Path(os.environ["NETWORK_SIM_BEAM_CSV"]).write_text("125,gnb[0],ue[0],7,24.31\\n")
+''')
+        export = self.fake("beam-exporter", '''
+Path("raw.csv").write_text("type,module,name,value,vectime,vecvalue\\n")
+''')
+        build = self.root / "build.json"
+        config = {"opp_run": simulator, "scavetool": export,
+                  "library_paths": [], "ned_paths": [], "libraries": []}
+        build.write_text(json.dumps(config))
+        with Runner(self.root / "runs", build, workers=1, timeout_s=2) as runner:
+            with self.assertRaisesRegex(ValueError, "beam hook"):
+                runner.submit(self.scenario)
+            config["beam_models"] = True
+            build.write_text(json.dumps(config))
+            run_id = runner.submit(self.scenario)
+            deadline = time.monotonic() + 5
+            while runner.status(run_id)["state"] not in TERMINAL:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            result = runner.results(run_id)
+            self.assertEqual(result["state"], "succeeded", result)
+            self.assertEqual(result["attempts"][0]["unavailable_metrics"], [])
+            self.assertIn("beam_overhead", result)

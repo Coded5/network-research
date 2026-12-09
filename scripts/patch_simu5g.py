@@ -153,7 +153,21 @@ if interference_include not in text:
                     (*interference)[i] += receivedW;""")
     text = interference_include + "\n" + prefix + sinr + suffix[:start] + downlink + suffix[end:]
     header.write_text(declaration)
+beam_include = '#include "Beam.h"'
+if beam_include not in text:
+    for marker, name in (("\n    //=============== END ANGULAR ATTENUATION =================\n",
+                          "lteInfo->getFrameType() == DATAPKT ? getSimulation()->getModule(binder_->getOmnetId(ueId))->getFullName() : nullptr"),
+                         ("\n    // =============== END ANGULAR ATTENUATION =================\n", "nullptr")):
+        replace_once(marker, marker + f"""    if (dir == DL && networksim::beamModel() != networksim::BeamModel::None)
+        recvPower += networksim::beamGainDb(num(eNbId), num(ueId), enbCoord, ueCoord,
+                simTime().inUnit(SIMTIME_NS), {name});
+""")
+    txPwr = "txPwr = (*it)->txPwr - angularAtt - cableLoss_ + antennaGainEnB_ + antennaGainUe_;"
+    replace_once(txPwr, txPwr + """
+        if (networksim::beamModel() != networksim::BeamModel::None)
+            txPwr += networksim::interfererBeamGainDb(num(id), interfChanModel->phy_->getCoord(), coord);""")
+    text = beam_include + "\n" + text
 if text != original:
     source.write_text(text)
-for name in ("TraceHook.h", "TraceTable.h", "Interference.h"):
+for name in ("TraceHook.h", "TraceTable.h", "Interference.h", "Beam.h"):
     shutil.copyfile(ROOT / "native" / name, source.with_name(name))

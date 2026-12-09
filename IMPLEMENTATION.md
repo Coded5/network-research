@@ -341,6 +341,62 @@ before running the fading cases and report the spread across seeds.
 
 ### 2.9 Core Network and Backhaul
 
+### 2.10 Beam Management
+
+Steer each gNB's downlink with a planar antenna array. Simu5G 1.3.0 has no
+beamforming. It does apply a per-link angular attenuation for sector antennas
+in `getSINR`, `getRSRP` and `computeDownlinkInterference`. The beam hook
+(`native/Beam.h`) adds a beam gain right after each of those three places, so
+the desired signal, CQI, RSRP and neighbor interference all see the beam.
+
+| Model | Steering | Role |
+|---|---|---|
+| `ideal` | Exact UE angles | Upper bound |
+| `codebook` | Best of `beams` fixed azimuth beams over 120°, in every calculation | Perfect selection from a finite codebook |
+| `sweep` | Codebook choice at the first calculation of each `sweep_period_ns` window, held for that window per gNB–UE pair | SSB-style sweeping: beams go stale as UEs move, at a resource cost |
+
+Let $\phi$ be the azimuth from the gNB to the UE relative to the panel's
+boresight, and $\theta$ the zenith angle, where 90° is the horizon. The
+element follows TR 38.901 Table 7.3-1, with
+$A_H=-\min(12(\phi/65^\circ)^2,30)$ and
+$A_V=-\min(12((\theta-90^\circ)/65^\circ)^2,30)$. The element gain is
+$G_E=8-\min(-(A_H+A_V),30)$ dBi. A half-wavelength array of
+$R\times C$ elements steered to $(\phi_0,\theta_0)$ has the gain
+
+$$
+G=G_E+10\log_{10}\frac{F_C(x)\,F_R(y)}{RC},\qquad
+F_n(u)=\frac{\sin^2(nu/2)}{\sin^2(u/2)},
+$$
+
+with $x=\pi(\sin\theta\sin\phi-\sin\theta_0\sin\phi_0)$ and
+$y=\pi(\cos\theta-\cos\theta_0)$. The peak is $8+10\log_{10}(RC)$ dBi.
+The INI sets `antennGainEnB` to 0 dBi, so the gain is counted once. Trace
+gains are defined at isotropic antennas, so the beam gain adds on top of them.
+
+Interfering gNBs point at the UE they last served with downlink data. Before
+that, only the element gain applies. gNB `i` is Simu5G MacNodeId `i + 1`.
+Python passes the settings through `NETWORK_SIM_BEAM*` environment variables.
+The hook writes one `beam.csv` row (`time_ns,gnb,ue,beam_index,gain_db`) per
+downlink data reception. These rows become the `beam_gain` and `beam_index`
+metrics. With `sweep`, the manifest reports
+`beam_overhead` $=4B\min(20,N)/(14\,T\,N)$. Here $B$ is the number of beams,
+$N$ the number of resource blocks and $T$ the sweep period in ms, with one SSB
+of 4 symbols × 20 RBs per beam and 14 symbols per 1 ms slot.
+
+Validation:
+
+1. Unit test (`native/beam_test.cpp`). It covers peak gain, off-beam loss, a
+   sweep beam held within a period and re-picked at the next, interferer
+   steering, and finite gain for co-located positions.
+2. A fixture run with one gNB and a stationary UE at known angles.
+   `beam_gain` should match the formula within 0.1 dB.
+3. `scenarios/beam-pilot.json`. Compare `ideal`, `codebook` and `sweep` at
+   several sweep periods on serving SINR and throughput. Then compare omni
+   and beamformed interference power.
+
+Not modeled: beam failure recovery, MU-MIMO, multipath angles from ray
+tracing, sweep overhead in the scheduler, and uplink beams.
+
 ## 3. Benchmarking and Evaluation
 
 Apply the same benchmark workflow to every simulation aspect. Each module supplies its own workloads, metrics, and reference expectations. The Python runner executes those cases through the normal simulation interface and collects comparable evidence across runs.

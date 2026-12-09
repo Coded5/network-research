@@ -26,6 +26,10 @@ function action(id, callback) {
         try { await callback(); } catch (error) { by("notice").textContent = error.message; }
     };
 }
+function beamFill(beam) {
+    return beam.model === "none" ? {model: "none"}
+        : {rows: 8, cols: 8, beams: 16, sweep_period_ns: Math.min(20000000, draft.duration_ns), boresight_deg: {}, ...beam};
+}
 function element(tag, text, parent) {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -216,6 +220,8 @@ function renderEditor() {
                 if (draft.x2_links) {
                     draft.x2_links = draft.x2_links.map(pair => pair.map(id => id === old ? node.id : id));
                 }
+                const angles = draft.beam.boresight_deg;
+                if (angles?.[old] != null) { angles[node.id] = angles[old]; delete angles[old]; }
             }
             renderEditor();
         };
@@ -255,6 +261,10 @@ function renderEditor() {
                 else node.antenna_gain_dbi = gainInput.valueAsNumber;
                 markCustomTopology(); draw();
             };
+            if (draft.beam.model !== "none") {
+                draft.beam.boresight_deg[node.id] ??= 0;
+                field(group, "Beam boresight (deg)", draft.beam.boresight_deg, node.id);
+            }
         }
         for (const [key, title] of [["position_m", "Position (m)"], ["velocity_mps", "Velocity (m/s)"]]) {
             if (!node[key]) continue;
@@ -306,6 +316,7 @@ function renderEditor() {
             }
             list.splice(list.indexOf(node), 1);
             if (isCell) {
+                delete draft.beam.boresight_deg?.[node.id];
                 if (draft.x2_links) draft.x2_links = draft.x2_links.filter(p => !p.includes(node.id));
                 markCustomTopology();
             }
@@ -349,6 +360,14 @@ function renderEditor() {
     }
     if (draft.interference.model === "rician") {
         field(interference, "Rician K-factor (dB)", draft.interference, "k_db");
+    }
+    const beam = section(root, "Beam management");
+    field(beam, "Model", draft.beam, "model", ["none", "ideal", "codebook", "sweep"], () => {
+        draft.beam = beamFill(draft.beam);
+        renderEditor();
+    });
+    if (draft.beam.model !== "none") {
+        for (const key of ["rows", "cols", "beams", "sweep_period_ns"]) field(beam, key.replaceAll("_", " "), draft.beam, key);
     }
     const metrics = section(root, "Recorded metrics");
     for (const key of metricNames) {
@@ -504,10 +523,19 @@ function draw() {
         ctx.fillText(group ? `${ue.id} (${group.name})` : ue.id, x + 10, y - 8);
     }
     if (run) {
-        const latest = new Map();
+        const latest = new Map(), beams = new Map();
         for (const row of rows) {
             if (row.metric === "interference_power" && row.time_ns && row.t <= clock)
                 latest.set(row.entity_id, row);
+            if (row.metric === "beam_index" && row.time_ns && row.t <= clock) beams.set(row.entity_id, row);
+        }
+        for (const [id, row] of beams) {
+            const [ux, uy] = position(scenario.ues.find(ue => ue.id === id), clock);
+            const cell = scenario.cells.find(c => c.id === row.peer_id), [cx, cy] = cell.position_m;
+            const azimuth = Number(row.value) < 0 ? Math.atan2(uy - cy, ux - cx)
+                : ((scenario.beam.boresight_deg[cell.id] ?? 0) - 60 + 120 * (Number(row.value) + 0.5) / scenario.beam.beams) * Math.PI / 180;
+            const length = Math.hypot(ux - cx, uy - cy);
+            line(cell.position_m, [cx + length * Math.cos(azimuth), cy + length * Math.sin(azimuth)], "#b197fc", []);
         }
         for (const ue of scenario.ues) {
             const sample = latest.get(ue.id);
@@ -793,6 +821,7 @@ by("file").onchange = async () => {
                 start_ns: Math.min(100000000, Math.floor(data.duration_ns / 2)),
                 stop_ns: data.duration_ns, ...data.traffic}};
         draft.ues = draft.ues.map(ue => ({velocity_mps: [0, 0, 0], ...ue}));
+        draft.beam = beamFill(draft.beam);
         if (draft.channel.type === "trace") draft.channel = {no_path_floor_db: -300, ...draft.channel};
         const parameters = {constant: "constant_w", rician: "k_db"};
         const key = parameters[draft.interference.model];
