@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.1",
+  "name": "General-area mobility test",
+  "environment": {"width_m": 40, "height_m": 30},
+  "transmitters": [
+    {
+      "id": "tx_1",
+      "name": "Base station",
+      "position": [20, 15, 10],
+      "frequency_hz": 2400000000,
+      "power_dbm": 20
+    }
+  ],
+  "receivers": [],
+  "propagation": {"model": "friis", "parameters": {"system_loss": 1}},
+  "sampling": {"resolution_m": 5, "receiver_height_m": 1.5}
+}
