@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "duration_ns": 20000000000,
+  "seeds": [17],
+  "carrier": {"id": "nr", "frequency_hz": 2000000000, "bandwidth_hz": 9000000},
+  "cells": [
+    {"id": "gnb", "position_m": [450, 300, 25]}
+  ],
+  "ues": [
+    {"id": "ue", "position_m": [450, 350, 1.5], "serving_cell": "gnb"}
+  ],
+  "traffic_groups": [
+    {"name": "voip", "ue_count": 1, "direction": "both", "payload_bytes": 160, "arrival": "periodic", "interval_s": 0.02, "start_s": 0.1, "stop_s": 19.5}
+  ]
+}

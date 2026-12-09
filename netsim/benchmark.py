@@ -25,6 +25,8 @@ def benchmark(runner, scenario, smoke=False):
             case["ues"] += [dict(template, id=f"load-{i}",
                                  serving_cell=case["cells"][i % len(case["cells"])]["id"])
                             for i in range(1, count)]
+            if "traffic_groups" in case:
+                case["traffic_groups"][-1]["ue_count"] += count - 1
             cases.append((f"load-{count}", case))
 
     report = []
@@ -69,7 +71,7 @@ def benchmark(runner, scenario, smoke=False):
                         row.pop("run_id")
                         canonical_rows.append(tuple(row.values()))
                         if row["metric"] in {"packets_sent", "packets_received"}:
-                            counts[row["entity_id"]][row["metric"]] = float(row["value"])
+                            counts[row["entity_id"], row["direction"]][row["metric"]] = float(row["value"])
                 for flow in counts.values():
                     if {"packets_sent", "packets_received"} <= flow.keys():
                         verdict &= 0 < flow["packets_received"] <= flow["packets_sent"]

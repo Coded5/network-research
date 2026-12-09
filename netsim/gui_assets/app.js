@@ -7,7 +7,7 @@ const CELL_STYLES = {
     femto: {color: "#da77f2", shape: "ring", size: 5.5},
     default: {color: "#78e4d2", shape: "square", size: 6},
 };
-let draft, metricNames, interferenceModels, interferenceDefaults, cellClasses = {}, templates = [];
+let draft, metricNames, interferenceModels, interferenceDefaults, trafficOptions, cellClasses = {}, templates = [];
 let activeTemplate = "", templateParams = {};
 let selected, frame, drag, run, rows = [], clock = 0;
 let playing = false, last = 0, generation = 0;
@@ -61,6 +61,71 @@ function field(parent, title, object, key, choices, redraw = draw) {
     };
     return input;
 }
+// Groups claim UEs in list order.
+const groupOf = (groups, index) => groups.find(group => (index -= group.ue_count) < 0);
+function renderTraffic(root, open) {
+    const panel = section(root, "Traffic", open);
+    panel.id = "traffic";
+    const refresh = () => { renderEditor(); draw(); };
+    const groups = draft.traffic_groups;
+    if (!groups) {
+        for (const key of Object.keys(draft.traffic)) field(panel, key.replaceAll("_", " "), draft.traffic, key);
+        element("button", "Use traffic groups", panel).onclick = () => {
+            const t = draft.traffic;
+            draft.traffic_groups = [{name: "default", ue_count: draft.ues.length, direction: "downlink",
+                payload_bytes: t.packet_bytes, arrival: "poisson", interval_s: t.interval_ns / 1e9,
+                start_s: t.start_ns / 1e9, stop_s: t.stop_ns / 1e9}];
+            refresh();
+        };
+        return;
+    }
+    let first = 0;
+    groups.forEach((group, index) => {
+        const box = element("fieldset", "", panel);
+        element("legend", group.name, box);
+        const members = draft.ues.slice(first, first += group.ue_count || 0).map(ue => ue.id);
+        element("p", "UEs: " + (members.join(", ") || "none"), box);
+        field(box, "Name", group, "name").onchange = refresh;
+        const preset = {name: ""};
+        field(box, "Apply preset", preset, "name", ["", ...Object.keys(trafficOptions.profiles)], () => {
+            delete group.deadline_s;
+            Object.assign(group, trafficOptions.profiles[preset.name]);
+            refresh();
+        });
+        field(box, "Number of UEs", group, "ue_count").onchange = refresh;
+        field(box, "Direction", group, "direction", trafficOptions.directions);
+        field(box, "Arrivals", group, "arrival", trafficOptions.arrivals, () => {
+            if (trafficOptions.interval_arrivals.includes(group.arrival)) group.interval_s ??= 0.02;
+            refresh();
+        });
+        field(box, "Payload (bytes)", group, "payload_bytes");
+        if (trafficOptions.interval_arrivals.includes(group.arrival)) field(box, "Mean interval (s)", group, "interval_s");
+        field(box, "Start (s)", group, "start_s");
+        field(box, "Stop (s)", group, "stop_s");
+        const deadline = {value: group.deadline_s};
+        field(box, "Deadline (s, optional)", deadline, "value", null, () => {
+            if (Number.isFinite(deadline.value)) group.deadline_s = deadline.value;
+            else delete group.deadline_s;
+        }).type = "number";
+        if (groups.length > 1) element("button", "Remove group", box).onclick = () => {
+            groups.splice(index, 1);
+            groups[Math.max(0, index - 1)].ue_count += group.ue_count;
+            refresh();
+        };
+    });
+    element("button", "Add traffic group", panel).onclick = () => {
+        const donor = groups.findLast(group => group.ue_count > 1);
+        if (!donor) {
+            by("notice").textContent = "Each group needs a UE. Add a UE first.";
+            return;
+        }
+        donor.ue_count--;
+        let i = 1;
+        while (groups.some(group => group.name === "group" + i)) i++;
+        groups.push({...groups.at(-1), name: "group" + i, ue_count: 1});
+        refresh();
+    };
+}
 function markCustomTopology() {
     if (draft?.topology) draft.topology = {...draft.topology, template: "custom"};
 }
@@ -92,6 +157,7 @@ async function applySelectedTemplate() {
     renderEditor(); draw();
 }
 function renderEditor() {
+    const trafficOpen = by("traffic")?.open;
     const root = by("fields");
     root.replaceChildren();
     if (!selected || ![...draft.cells, ...draft.ues].includes(selected))
@@ -234,6 +300,10 @@ function renderEditor() {
                 if (!list.some(c => c !== node && c.id === replacement)) return;
                 dependents.forEach(ue => ue.serving_cell = replacement);
             }
+            if (list === draft.ues && draft.traffic_groups) {
+                const groups = draft.traffic_groups, group = groupOf(groups, list.indexOf(node));
+                if (group && !--group.ue_count) groups.splice(groups.indexOf(group), 1);
+            }
             list.splice(list.indexOf(node), 1);
             if (isCell) {
                 if (draft.x2_links) draft.x2_links = draft.x2_links.filter(p => !p.includes(node.id));
@@ -241,18 +311,6 @@ function renderEditor() {
             }
             renderEditor();
             draw();
-        };
-    }
-    if (draft.traffic_groups) {
-        const groups = section(root, "Traffic groups", true);
-        const editor = element("textarea", "", groups);
-        editor.setAttribute("aria-label", "Traffic groups JSON");
-        editor.rows = 12;
-        editor.style.width = "100%";
-        editor.value = JSON.stringify(draft.traffic_groups, null, 2);
-        editor.onchange = () => {
-            try { draft.traffic_groups = JSON.parse(editor.value); by("notice").textContent = ""; }
-            catch (error) { by("notice").textContent = error.message; }
         };
     }
     const sim = section(root, "Simulation");
@@ -263,10 +321,10 @@ function renderEditor() {
         draft.seeds = seed.list.split(",").map(item => item.trim() ? Number(item) : null);
     });
     field(sim, "Association", draft, "association", ["fixed", "handover"], () => { renderEditor(); draw(); });
-    for (const [title, data] of [["Carrier", draft.carrier], ["Traffic", draft.traffic]]) {
-        const panel = section(root, title);
-        for (const key of Object.keys(data)) field(panel, key.replaceAll("_", " "), data, key);
-    }
+    field(sim, "Scheduler", draft, "scheduler", ["maxci", "pf"]);
+    const carrier = section(root, "Carrier");
+    for (const key of Object.keys(draft.carrier)) field(carrier, key.replaceAll("_", " "), draft.carrier, key);
+    renderTraffic(root, trafficOpen);
     const channel = section(root, "Channel", draft.channel.type === "trace");
     field(channel, "Model", draft.channel, "type", ["builtin", "trace"], () => {
         draft.channel = draft.channel.type === "trace"
@@ -435,14 +493,15 @@ function draw() {
         const tag = cell.cell_class ? `${cell.id} (${cell.cell_class})` : cell.id;
         ctx.fillText(tag, x + 10, y - 8);
     }
-    for (const ue of scenario.ues) {
+    for (const [index, ue] of scenario.ues.entries()) {
         const [x, y] = xy(position(ue, clock));
         ctx.fillStyle = "#f7bd76";
         ctx.beginPath();
         ctx.arc(x, y, 6, 0, Math.PI * 2);
         ctx.fill();
         if (!run && ue === selected) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
-        ctx.fillText(ue.id, x + 10, y - 8);
+        const group = scenario.traffic_groups && groupOf(scenario.traffic_groups, index);
+        ctx.fillText(group ? `${ue.id} (${group.name})` : ue.id, x + 10, y - 8);
     }
     if (run) {
         const latest = new Map();
@@ -517,6 +576,7 @@ function addNode(cell, cellClass = null, positionXY = null) {
     if (!cell) Object.assign(node, {velocity_mps: [0, 0, 0], serving_cell: draft.cells[0].id});
     else markCustomTopology();
     list.push(node);
+    if (!cell && draft.traffic_groups) draft.traffic_groups.at(-1).ue_count++;
     selected = node;
     renderEditor(); draw();
 }
@@ -537,7 +597,7 @@ map.ondrop = event => {
     const wy = (frame.y - py) / frame.scale;
     addNode(true, cellClass, [wx, wy]);
 };
-const seriesKey = row => [row.metric, row.entity_id, row.peer_id].filter(Boolean).join(" / ");
+const seriesKey = row => [row.metric, row.entity_id, row.peer_id, row.direction].filter(Boolean).join(" / ");
 function drawChart() {
     const {ctx, width, height} = surface(chart);
     const data = seriesData;
@@ -588,6 +648,24 @@ async function refreshHistory(current = "") {
     by("history").options[0].text = "Run history";
     history.forEach((r, i) => by("history").options[i + 1].text = r.run_id.slice(0, 10) + " · " + r.state);
 }
+function showTraffic(groups) {
+    const table = element("table", "", by("summary"));
+    element("caption", "Traffic groups", table);
+    const head = element("tr", "", element("thead", "", table));
+    for (const title of ["Group", "Delivered", "Goodput", "Delay p50 / p99", "In deadline"])
+        element("th", title, head).scope = "col";
+    const body = element("tbody", "", table);
+    const show = (value, scale, digits, unit) => value == null ? "–" : (value * scale).toFixed(digits) + unit;
+    for (const group of groups) {
+        const row = element("tr", "", body);
+        element("th", `${group.name} ${group.direction}`, row).scope = "row";
+        for (const text of [
+            `${group.packets_received}/${group.packets_sent} (${show(group.delivery_ratio, 100, 1, "%")})`,
+            show(group.goodput_bps, 1e-3, 1, " kbit/s"),
+            `${show(group.delay_p50_s, 1e3, 2, "")} / ${show(group.delay_p99_s, 1e3, 2, " ms")}`,
+            show(group.deadline_success_ratio, 100, 1, "%")]) element("td", text, row);
+    }
+}
 async function readSeed() {
     const token = ++generation;
     rows = [];
@@ -608,8 +686,12 @@ async function readSeed() {
             return values.length ? values.reduce((count, row) => count + Number(row.value), 0) : null;
         };
         const sent = total("packets_sent"), received = total("packets_received");
-        const ratio = sent && received !== null ? (received / sent * 100).toFixed(1) + "%" : "Unavailable";
+        // Full-buffer sources overflow their queue by design.
+        const saturated = run.scenario.traffic_groups?.some(group => group.arrival === "full_buffer");
+        const ratio = saturated ? "not meaningful with full-buffer traffic" : sent && received !== null ? (received / sent * 100).toFixed(1) + "%" : "Unavailable";
         element("p", `Sent ${sent ?? "unavailable"} · Received ${received ?? "unavailable"} · Delivery ${ratio}`, by("summary"));
+        const attempt = run.result?.attempts.find(a => String(a.seed) === seed);
+        if (attempt?.traffic) showTraffic(attempt.traffic);
         const interference = rows.filter(row => row.metric === "interference_power");
         if (interference.length) {
             const active = interference.filter(row => Number(row.value) > 0);
@@ -618,7 +700,7 @@ async function readSeed() {
         } else {
             element("p", "Interference power was not recorded in this run. Enable interference_power under Recorded metrics for a new run.", by("summary"));
         }
-        const missing = run.result?.attempts.find(a => String(a.seed) === seed)?.unavailable_metrics || [];
+        const missing = attempt?.unavailable_metrics || [];
         if (missing.length) element("p", "Unavailable · " + missing.join(", "), by("summary"));
     }
     options(by("series"), [...new Set(rows.filter(r => r.time_ns && Number.isFinite(Number(r.value))).map(seriesKey))]);
@@ -659,6 +741,7 @@ async function start() {
     draft = reference.scenario;
     interferenceModels = reference.interference_models;
     interferenceDefaults = reference.interference_defaults;
+    trafficOptions = reference.traffic;
     metricNames = reference.metrics;
     cellClasses = reference.cell_classes || {};
     templates = reference.templates || [];

@@ -116,7 +116,8 @@ def identifier(value):
 def resolve(scenario):
     from .topology import CELL_CLASSES
     s = fields(copy.deepcopy(scenario), {
-        "traffic": {}, "traffic_groups": None, "warmup_s": 0, "association": "fixed", "channel": {"type": "builtin"},
+        "traffic": {}, "traffic_groups": None, "warmup_s": 0, "association": "fixed",
+        "scheduler": "maxci", "channel": {"type": "builtin"},
         "interference": {"model": "native"},
         "topology": None, "x2_links": None,
         "metrics": ["packets_sent", "packets_received", "packet_delay"],
@@ -195,6 +196,8 @@ def resolve(scenario):
         _validate_x2_links(s["x2_links"], {c["id"] for c in s["cells"]})
     if s["association"] not in ("fixed", "handover"):
         raise ValueError("Unknown association model")
+    if s["scheduler"] not in ("maxci", "pf"):
+        raise ValueError("Unknown scheduler")
     if s["association"] == "handover":
         if len(s["cells"]) < 2 or not any(any(ue["velocity_mps"]) for ue in s["ues"]):
             raise ValueError("Handover requires at least two cells and a moving UE")
@@ -270,8 +273,9 @@ def ini(s, seed):
         "**.dynamicCellAssociation = false", "**.collectSinrStatistics = true",
         "**.bgCell_interference = false", "**.extCell_interference = false",
         "**.downlink_interference = true", "**.uplink_interference = true",
-        f"*.server.numApps = {len(s['ues'])}",
     ]
+    if s["scheduler"] == "pf":
+        lines += [f'**.mac.schedulingDiscipline{link} = "PF"' for link in ("Dl", "Ul")]
     if handover:
         from .topology import derive_x2_links
         cell_index = {cell["id"]: i for i, cell in enumerate(s["cells"])}
@@ -320,8 +324,7 @@ def ini(s, seed):
                               f"{prefix}.mobility.initialMovementElevation = {elevation}deg"])
             cell = cells[node["serving_cell"]]
             lines.extend([f"{prefix}.macCellId = 0", f"{prefix}.masterId = 0",
-                          f"{prefix}.nrMacCellId = {cell}", f"{prefix}.nrMasterId = {cell}",
-                          f"{prefix}.numApps = 1"])
+                          f"{prefix}.nrMacCellId = {cell}", f"{prefix}.nrMasterId = {cell}"])
     from .traffic import application_ini
     lines.extend(application_ini(s))
     return "\n".join(lines) + "\n"

@@ -1,9 +1,13 @@
+import csv
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
+from netsim.results import normalize
 from netsim.scenario import ini, resolve
 from netsim.traffic import expand, profile_scenario
+from netsim.traffic_results import summarize
 
 
 class Traffic(unittest.TestCase):
@@ -31,3 +35,86 @@ class Traffic(unittest.TestCase):
         s["traffic_groups"][0]["interval_s"] = 0
         with self.assertRaises(ValueError):
             resolve(s)
+
+    def groups(self, *groups):
+        walker = self.template["ues"][0]
+        self.template["ues"] = [dict(walker, id=f"ue{i}") for i in range(len(groups))]
+        self.template["traffic_groups"] = [
+            dict(name=f"g{i}", ue_count=1, direction="downlink", payload_bytes=1000, arrival="periodic",
+                 interval_s=.02, start_s=0, stop_s=1) | group for i, group in enumerate(groups)]
+        return resolve(self.template)
+
+    def export(self, text):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        raw = Path(directory.name) / "raw.csv"
+        raw.write_text("type,module,name,value,vectime,vecvalue\n" + text)
+        return raw
+
+    def test_both_directions_give_each_ue_two_flows(self):
+        s = self.groups({"direction": "both"}, {"direction": "uplink"})
+        lines = ini(s, 17).splitlines()
+        for line in ("*.server.numApps = 3", "*.ue[0].numApps = 2", "*.ue[1].numApps = 1", "num-rngs = 4",
+                     '*.server.app[0].destAddresses = "ue[0]"', "*.ue[0].app[0].localPort = 5000",
+                     '*.ue[0].app[1].destAddresses = "server"', "*.server.app[1].localPort = 5001",
+                     # The second UE's flow follows both flows of the first.
+                     "*.ue[1].app[0].destPort = 5002", "*.server.app[2].localPort = 5002"):
+            self.assertIn(line, lines)
+        raw = self.export(
+            "scalar,Reference.server.app[0],packetSent:count,2,,\n"
+            "scalar,Reference.ue[0].app[1],packetSent:count,1,,\n"
+            "scalar,Reference.ue[0].app[1],packetReceived:count,0,,\n"
+            "scalar,Reference.server.app[1],packetReceived:count,1,,\n"
+            "vector,Reference.server.app[0],packetSent:vector(packetBytes),,0.1 0.2,1000 1000\n"
+            "vector,Reference.ue[0].app[1],packetSent:vector(packetBytes),,0.5,1000\n"
+            "vector,Reference.server.app[1],packetReceived:vector(packetBytes),,0.51,1000\n"
+            "vector,Reference.server.app[1],endToEndDelay:vector,,0.51,0.01\n")
+        # The downlink receives nothing, so OMNeT++ records no vector for it.
+        self.assertEqual([(c["name"], c["direction"], c["packets_sent"], c["packets_received"])
+                          for c in summarize(raw, s)["classes"]],
+                         [("g0", "downlink", 2, 0), ("g0", "uplink", 1, 1), ("g1", "uplink", 0, 0)])
+        metrics = raw.with_name("metrics.csv")
+        normalize(raw, metrics, "run", 17, s)
+        with metrics.open(newline="") as stream:
+            rows = [(r["entity_id"], r["metric"], r["direction"], r["value"]) for r in csv.DictReader(stream)]
+        self.assertEqual(rows[:3], [("ue0", "packets_sent", "downlink", "2"), ("ue0", "packets_sent", "uplink", "1"),
+                                    ("ue0", "packets_received", "uplink", "1")])
+
+    def test_full_buffer_and_one_shot_arrivals(self):
+        s = self.groups({"arrival": "full_buffer", "payload_bytes": 1400, "deadline_s": 1},
+                        {"arrival": "beta"}, {"arrival": "uniform"})
+        lines = ini(s, 17).splitlines()
+        # 1400 B every 155.6 us offers 72 Mbit/s on a 9 MHz carrier.
+        for line in ("*.server.app[0].sendInterval = 0.000155555555556s",
+                     "*.server.app[1].startTime = 0s + 1s * beta(3, 4)", "*.server.app[1].sendInterval = 1s",
+                     "*.server.app[2].startTime = 0s + uniform(0s, 1s)", "*.server.app[2].sendInterval = 1s"):
+            self.assertIn(line, lines)
+        raw = self.export(
+            "vector,Reference.server.app[0],packetSent:vector(packetBytes),,0.1 0.2,1400 1400\n"
+            "vector,Reference.ue[0].app[0],packetReceived:vector(packetBytes),,0.15,1400\n"
+            "vector,Reference.ue[0].app[0],endToEndDelay:vector,,0.15,0.05\n")
+        full = summarize(raw, s)["classes"][0]
+        self.assertEqual(full["goodput_bps"], 11200)
+        for key in ("delivery_ratio", "delay_p50_s", "deadline_success_ratio"):
+            self.assertIsNone(full[key])
+
+    def test_interval_is_required_only_when_used(self):
+        s = self.groups({"arrival": "beta"})
+        del s["traffic_groups"][0]["interval_s"]
+        resolve(s)
+        s["traffic_groups"][0]["arrival"] = "poisson"
+        with self.assertRaises(ValueError):
+            resolve(s)
+
+    def test_scheduler_selection(self):
+        self.assertNotIn("schedulingDiscipline", ini(resolve(self.template), 17))
+        self.template["scheduler"] = "pf"
+        self.assertIn('**.mac.schedulingDisciplineUl = "PF"', ini(resolve(self.template), 17).splitlines())
+        self.template["scheduler"] = "typo"
+        with self.assertRaises(ValueError):
+            resolve(self.template)
+
+    def test_traffic_scenarios_are_valid(self):
+        for path in [*Path("scenarios/papers").glob("*.json"), Path("scenarios/traffic-mix.json")]:
+            with self.subTest(path=path.name):
+                self.assertIn("traffic_groups", resolve(json.loads(path.read_text())))

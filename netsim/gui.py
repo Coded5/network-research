@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from .runner import TERMINAL
 from .scenario import DEFAULT_INTERFERENCE_W, DEFAULT_RICIAN_K_DB, INTERFERENCE_MODELS, METRICS
 from .topology import CELL_CLASSES, generate_topology, list_templates
+from .traffic import ARRIVALS, DIRECTIONS, INTERVAL_ARRIVALS, PROFILES
 
 ASSETS = Path(__file__).with_name("gui_assets")
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -58,6 +59,8 @@ def handler(runner, workspace):
             if not write and path == "/api/reference":
                 return {"scenario": runner.validate(json.loads((ASSETS / "reference.json").read_text())),
                         "metrics": list(METRICS),
+                        "traffic": {"profiles": PROFILES, "directions": DIRECTIONS, "arrivals": ARRIVALS,
+                                    "interval_arrivals": INTERVAL_ARRIVALS},
                         "interference_models": list(INTERFERENCE_MODELS),
                         "interference_defaults": {"constant_w": DEFAULT_INTERFERENCE_W, "k_db": DEFAULT_RICIAN_K_DB},
                         "cell_classes": CELL_CLASSES,

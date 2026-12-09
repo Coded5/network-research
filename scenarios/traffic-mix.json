@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "duration_ns": 10000000000,
+  "seeds": [17],
+  "carrier": {"id": "nr", "frequency_hz": 3500000000, "bandwidth_hz": 9000000},
+  "cells": [
+    {"id": "west", "position_m": [20, 30, 3]},
+    {"id": "east", "position_m": [80, 30, 3]}
+  ],
+  "ues": [
+    {"id": "video1", "position_m": [28, 38, 1.5], "serving_cell": "west"},
+    {"id": "video2", "position_m": [72, 38, 1.5], "serving_cell": "east"},
+    {"id": "control1", "position_m": [24, 24, 1.5], "serving_cell": "west"},
+    {"id": "control2", "position_m": [76, 24, 1.5], "serving_cell": "east"},
+    {"id": "sensor1", "position_m": [12, 36, 1.5], "serving_cell": "west"},
+    {"id": "sensor2", "position_m": [16, 20, 1.5], "serving_cell": "west"},
+    {"id": "sensor3", "position_m": [34, 28, 1.5], "serving_cell": "west"},
+    {"id": "sensor4", "position_m": [66, 28, 1.5], "serving_cell": "east"},
+    {"id": "sensor5", "position_m": [84, 20, 1.5], "serving_cell": "east"},
+    {"id": "sensor6", "position_m": [88, 36, 1.5], "serving_cell": "east"}
+  ],
+  "traffic_groups": [
+    {"name": "embb", "ue_count": 2, "direction": "downlink", "payload_bytes": 1400, "arrival": "poisson", "interval_s": 0.02, "start_s": 0.1, "stop_s": 9.5},
+    {"name": "urllc", "ue_count": 2, "direction": "downlink", "payload_bytes": 32, "arrival": "poisson", "interval_s": 0.001, "start_s": 0.1, "stop_s": 9.5, "deadline_s": 0.001},
+    {"name": "mmtc", "ue_count": 6, "direction": "uplink", "payload_bytes": 100, "arrival": "poisson", "interval_s": 2, "start_s": 0.1, "stop_s": 9.5}
+  ]
+}

@@ -40,7 +40,7 @@ def main():
     profile.add_argument("scenario")
     profile.add_argument("output", type=Path)
     profile.add_argument("--ues", type=int, default=10)
-    profile.add_argument("--arrival", choices=["periodic", "poisson"], default="periodic")
+    profile.add_argument("--arrival", choices=["periodic", "poisson"], default="poisson")
     profile.add_argument("--high-load", action="store_true")
     topo = sub.add_parser("topology-scenario")
     topo.add_argument("scenario")

@@ -209,7 +209,9 @@ class Runner:
                     attempt / "radio.csv", attempt / "interference.csv")
                 if "traffic_groups" in scenario:
                     from .traffic_results import summarize
-                    publish(attempt / "traffic.json", summarize(attempt / "raw.csv", scenario))
+                    summary = summarize(attempt / "raw.csv", scenario)
+                    publish(attempt / "traffic.json", summary)
+                    entry["traffic"] = summary["classes"]
                 entry["results_wall_s"] = time.monotonic() - started
                 if scenario["channel"]["type"] == "trace" and not (attempt / "radio.csv").stat().st_size:
                     raise RuntimeError("No radio observations from the trace adapter")

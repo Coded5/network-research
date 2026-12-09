@@ -134,9 +134,10 @@ are silent.
 
 Section 2.4 of IMPLEMENTATION.md is supported through optional `traffic_groups`.
 Import `scenarios/traffic-profiles.json` for one UE per class, including uplink
-mMTC. The GUI exposes imported traffic groups as editable JSON. Each group defines
-name, UE count, direction, payload bytes, periodic or Poisson arrival, mean interval,
-start and stop in seconds, and an optional deadline. Groups assign UEs in scenario
+mMTC, or `scenarios/traffic-mix.json` for ten UEs with Poisson arrivals. In the GUI,
+open **Traffic** and select **Use traffic groups** to edit groups and apply class
+presets. Each group defines name, UE count, direction, payload bytes, arrival model,
+mean interval, start and stop in seconds, and an optional deadline. Groups assign UEs in scenario
 order. Each flow gets a distinct port and its assignment is saved in `flows.json`.
 Group sources use independent RNG streams and a random phase over one interval.
 
@@ -147,7 +148,8 @@ python -m netsim.cli traffic-scenario scenarios/traffic-profiles.json /tmp/mix.j
 python -m netsim.cli run /tmp/mix.json
 ```
 
-Add `--arrival poisson` or `--high-load` to select the workload variants.
+Arrivals are Poisson by default. Add `--arrival periodic` or `--high-load` to select
+the workload variants.
 Each seed produces `traffic.json` with per-flow and per-class payload counts,
 goodput, delivery ratio, deadline success, delay percentiles, and 5th-percentile
 UE throughput. Measurement uses packets sent after `warmup_s` and before each
@@ -159,3 +161,41 @@ deadline success was zero for its 1 ms application deadline. These UDP profiles
 use the framework's existing radio scheduling. Historical week-2 loss remains
 unexplained because its input configuration and layer counters are unavailable.
 Application delivery alone cannot establish radio-interface compliance.
+
+Set `direction` to `downlink`, `uplink` or `both`. With `both`, each UE carries one
+flow each way at the full rate, and results are listed separately.
+
+| `arrival` | Behavior |
+|---|---|
+| `poisson` | Exponential gaps with mean `interval_s` |
+| `periodic` | Constant gap of `interval_s` |
+| `full_buffer` | Offers 8 bit/s per Hz of carrier bandwidth, so the queue stays full. Delivery ratio and delay are omitted. |
+| `uniform` | Each device sends one packet at a uniformly random time between `start_s` and `stop_s` |
+| `beta` | As `uniform`, but with Beta(3,4) times, for synchronized devices |
+
+For full-buffer groups, set `stop_s` to the end of the run. Otherwise the queue
+drains after the measurement window and inflates goodput.
+
+Set the top-level `scheduler` to `pf` for proportional fair. The default, `maxci`,
+serves the best channel first and can starve other UEs when a full-buffer UE is
+present.
+
+### Scenarios based on papers
+
+The files in `scenarios/papers/` use the traffic models of published studies.
+They do not reproduce the papers' results: Simu5G runs here with 1 ms slots,
+omnidirectional sites and scheduled uplink.
+
+| Scenario | Source | From the source | Changed or assumed here |
+|---|---|---|---|
+| `abreu-2019-uplink` | [Abreu et al., VTC 2019](https://doi.org/10.1109/VTCSpring.2019.8746557) | Uplink, 4 GHz, 500 m between sites, 1 full-buffer eMBB and 10 URLLC UEs per cell, 32 B Poisson with 100 ms mean | 7 cells instead of 21, PF scheduler, no grant-free access or mini-slots |
+| `karimi-2019-downlink` | [Karimi et al., VTC 2019](https://doi.org/10.1109/VTCSpring.2019.8746407) | Downlink, 2 GHz, 500 m between sites, full-buffer eMBB, 50 B Poisson URLLC, PF baseline. The 10 ms mean matches 4 Mbit/s over 100 UEs. | 7 cells instead of 21, 10 URLLC and 1 eMBB UE per cell instead of 100 and 10, no mini-slots |
+| `3gpp-mtc-beta-1000` | 3GPP model in [Laner et al.](https://www.eurecom.fr/publication/4079/download/cm-publi-4079.pdf) | 1000 devices, Beta(3,4) over 10 s | 100 B packets, one cell |
+| `3gpp-mtc-beta-100`, `3gpp-mtc-uniform-100` | Same | Beta(3,4) over 10 s, uniform over 60 s | 100 devices for a shorter run, 100 B packets, one cell |
+| `seliem-2025-voip` | [Seliem et al.](https://arxiv.org/abs/2508.12785) | Simu5G, 1 UE, 50 resource blocks, 160 B every 20 ms | One flow each way at the same time instead of several flows per direction, 2 GHz carrier |
+
+The 1000-device run takes about five minutes, so raise the time limit:
+
+```sh
+python3 -m netsim.cli --timeout-s 1800 run scenarios/papers/3gpp-mtc-beta-1000.json
+```
