@@ -7,7 +7,8 @@ def write_native_trace(root, scenario, target):
     cells = {node["id"]: f"gnb[{i}]" for i, node in enumerate(scenario["cells"])}
     ues = {node["id"]: f"ue[{i}]" for i, node in enumerate(scenario["ues"])}
     channel = scenario["channel"]
-    with (root / channel["csv"]).open(newline="") as source, target.open("w", newline="") as out:
+    source_path = root / channel.get("csv", "inputs/propagation/gain.csv")
+    with source_path.open(newline="") as source, target.open("w", newline="") as out:
         writer = csv.writer(out, lineterminator="\n")
         for row in csv.DictReader(source):
             bs, ue = cells[row["tx_id"]], ues[row["rx_id"]]

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "duration_ns": 3000000000,
+  "seeds": [17],
+  "carrier": {"id": "nr", "frequency_hz": 3500000000, "bandwidth_hz": 9000000},
+  "cells": [
+    {"id": "west", "position_m": [10, 30, 4], "tx_power_dbm": 30, "antenna_gain_dbi": 3}
+  ],
+  "ues": [
+    {"id": "walker", "position_m": [60, 18, 1.5], "velocity_mps": [0, 12, 0], "serving_cell": "west"}
+  ],
+  "obstacles": [
+    {"id": "partition", "shape": "rectangle", "center_m": [36, 30], "width_m": 1, "depth_m": 12, "height_m": 5, "material": "concrete"},
+    {"id": "reflector", "shape": "wall", "points_m": [[5, 8], [70, 8]], "height_m": 6, "material": "metal"},
+    {"id": "column", "shape": "circle", "center_m": [25, 44], "radius_m": 3, "height_m": 5, "material": "brick"}
+  ],
+  "channel": {"type": "obstacle", "depth": 1, "interval_ns": 50000000}
+}

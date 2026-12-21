@@ -117,10 +117,10 @@ def resolve(scenario):
     from .topology import CELL_CLASSES
     s = fields(copy.deepcopy(scenario), {
         "traffic": {}, "traffic_groups": None, "warmup_s": 0, "association": "fixed",
-        "scheduler": "maxci", "channel": {"type": "builtin"},
+        "scheduler": "maxci", "channel": None, "obstacles": [],
         "interference": {"model": "native"},
         "topology": None, "x2_links": None,
-        "metrics": ["packets_sent", "packets_received", "packet_delay"],
+        "metrics": list(METRICS),
     }, ("schema_version", "duration_ns", "seeds", "carrier", "cells", "ues"))
     for optional_key in ("traffic_groups", "topology", "x2_links"):
         if s[optional_key] is None:
@@ -185,6 +185,8 @@ def resolve(scenario):
                     raise ValueError("Unknown serving cell")
                 for position, velocity in zip(node["position_m"], node["velocity_mps"]):
                     number(position + velocity * s["duration_ns"] / 1e9, -1000000, 1000000)
+    from .obstacles import validate as validate_obstacles
+    s["obstacles"] = validate_obstacles(s["obstacles"], ids)
     cell_positions = [c["position_m"] for c in s["cells"]]
     for i in range(len(cell_positions)):
         for j in range(i + 1, len(cell_positions)):
@@ -213,16 +215,43 @@ def resolve(scenario):
     integer(t["stop_ns"], t["start_ns"] + 1, s["duration_ns"])
     if not isinstance(s["metrics"], list) or any(not isinstance(m, str) or m not in METRICS for m in s["metrics"]):
         raise ValueError("Unknown requested metric")
+    if s["channel"] is None:
+        s["channel"] = {"type": "obstacle" if s["obstacles"] else "builtin"}
     channel = s["channel"]
     if not isinstance(channel, dict):
         raise ValueError("Expected channel selection")
     if channel.get("type") == "builtin":
+        if s["obstacles"]:
+            raise ValueError("Use the obstacle-aware channel, Sionna RT or a matching trace with obstacles")
         fields(channel, {}, ("type",))
+        if "metrics" not in scenario:
+            s["metrics"].remove("received_power")
     elif channel.get("type") == "trace":
         s["channel"] = fields(channel, {"no_path_floor_db": -300}, ("type", "csv", "manifest"))
         number(s["channel"]["no_path_floor_db"], -1000, -100)
         from .trace import check_trace
         check_trace(s)
+    elif channel.get("type") in ("friis", "obstacle", "sionna"):
+        kind = channel["type"]
+        if kind == "friis" and s["obstacles"]:
+            raise ValueError("Friis channel does not support obstacles")
+        s["channel"] = fields(channel, {
+            "interval_ns": min(100_000_000, s["duration_ns"]), "depth": 1, "resolution": 24,
+            "transmission": True, "no_path_floor_db": -300,
+        }, ("type",))
+        integer(s["channel"]["interval_ns"], 1, s["duration_ns"])
+        if ((s["duration_ns"] + s["channel"]["interval_ns"] - 1)
+                // s["channel"]["interval_ns"] + 1) * len(s["cells"]) * len(s["ues"]) > 1_000_000:
+            raise ValueError("Channel trace exceeds 1,000,000 link samples")
+        integer(s["channel"]["depth"], 0, 2)
+        integer(s["channel"]["resolution"], 8, 64)
+        if type(s["channel"]["transmission"]) is not bool:
+            raise ValueError("channel.transmission must be boolean")
+        number(s["channel"]["no_path_floor_db"], -1000, -100)
+        if kind == "sionna":
+            from .obstacle_scene import itu_material
+            for obstacle in s["obstacles"]:
+                itu_material(obstacle)
     else:
         raise ValueError("Unknown channel selection")
     interference = s["interference"]
@@ -295,7 +324,7 @@ def ini(s, seed):
                 lines.append(f"*.gnb[{i}].x2App[{k}].server.localPort = {5000 + k}")
                 lines.append(f'*.gnb[{i}].x2App[{k}].client.connectAddress = "gnb[{j}]%x2ppp{peer_gate}"')
                 lines.append(f"*.gnb[{i}].x2App[{k}].client.connectPort = {5000 + peer_app}")
-    if s["channel"]["type"] == "trace":
+    if s["channel"]["type"] != "builtin":
         lines += ["**.shadowing = false", "**.fading = false", "**.antennaGainUe = 0dBi",
                   "**.antennGainEnB = 0dBi", "**.antennGainMicro = 0dBi", "**.cable_loss = 0dB",
                   "**.d2d_interference = false"]
@@ -306,8 +335,9 @@ def ini(s, seed):
                       for axis, value in zip("XYZ", node["position_m"])]
             if name == "gnb":
                 if "tx_power_dbm" in node:
-                    lines.append(f"{prefix}.cellularNic.phy.txPower = {node['tx_power_dbm']}dBm")
-                if "antenna_gain_dbi" in node and s["channel"]["type"] != "trace":
+                    power_param = "txPower" if s["channel"]["type"] == "builtin" else "eNodeBTxPower"
+                    lines.append(f"{prefix}.cellularNic.phy.{power_param} = {node['tx_power_dbm']}dBm")
+                if "antenna_gain_dbi" in node and s["channel"]["type"] == "builtin":
                     gain_param = ("antennGainMicro" if node.get("cell_class") in ("micro", "pico", "femto")
                                   else "antennGainEnB")
                     lines.append(f"{prefix}.cellularNic.channelModel[0].{gain_param} = {node['antenna_gain_dbi']}dBi")

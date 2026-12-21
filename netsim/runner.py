@@ -53,7 +53,7 @@ class Runner:
 
     def _submit(self, scenario, started, parent=None):
         build = json.loads(self.build_path.read_text())
-        if scenario["channel"]["type"] == "trace" and not build.get("trace_channel"):
+        if scenario["channel"]["type"] != "builtin" and not build.get("trace_channel"):
             raise ValueError("Resolved build lacks the trace channel patch")
         model = scenario["interference"]["model"]
         observes_interference = INTERFERENCE_METRICS.keys() & set(scenario["metrics"])
@@ -66,7 +66,22 @@ class Runner:
         inputs.mkdir()
         shutil.copyfile(parent / "inputs" / "Reference.ned" if parent else MODEL / "Reference.ned",
                         inputs / "Reference.ned")
-        if scenario["channel"]["type"] == "trace":
+        channel_type = scenario["channel"]["type"]
+        if channel_type not in ("builtin", "trace"):
+            from .trace import generate
+            channel = scenario["channel"]
+            directory = inputs / "propagation"
+            try:
+                if parent:
+                    directory.mkdir()
+                    for filename in ("gain.csv", "manifest.json"):
+                        shutil.copyfile(parent / "inputs/propagation" / filename, directory / filename)
+                else:
+                    generate(scenario, directory, channel["interval_ns"])
+            except Exception:
+                shutil.rmtree(path)
+                raise
+        elif channel_type == "trace":
             for key, filename in (("csv", "gain.csv"), ("manifest", "trace.json")):
                 source = Path(scenario["channel"][key])
                 shutil.copyfile(source, inputs / filename)
@@ -188,7 +203,7 @@ class Runner:
                 env["NETWORK_SIM_FADING_SEED"] = str(seed)
                 if observe:
                     env["NETWORK_SIM_INTERFERENCE_CSV"] = str(attempt / "interference.csv")
-                if scenario["channel"]["type"] == "trace":
+                if scenario["channel"]["type"] != "builtin":
                     env["NETWORK_SIM_TRACE"] = str(attempt / "native-gain.csv")
                     env["NETWORK_SIM_RADIO"] = str(attempt / "radio.csv")
                     from .native_input import write_native_trace
@@ -213,7 +228,7 @@ class Runner:
                     publish(attempt / "traffic.json", summary)
                     entry["traffic"] = summary["classes"]
                 entry["results_wall_s"] = time.monotonic() - started
-                if scenario["channel"]["type"] == "trace" and not (attempt / "radio.csv").stat().st_size:
+                if scenario["channel"]["type"] != "builtin" and not (attempt / "radio.csv").stat().st_size:
                     raise RuntimeError("No radio observations from the trace adapter")
             state = "cancelled" if cancelled.exists() else "succeeded"
         except Exception as error:
