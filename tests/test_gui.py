@@ -40,6 +40,23 @@ class GuiHTTP(unittest.TestCase):
             scenario = reference["scenario"]
             scenario["ues"][0]["position_m"] = [35, 41, 2]
             self.assertEqual(request("/api/validate", scenario), (200, {"valid": True}))
+            grid = {"carrier": scenario["carrier"], "cells": scenario["cells"],
+                    "bounds_m": [29, 39, 31, 41], "source": "west"}
+            code, free = request("/api/coverage", grid)
+            self.assertEqual(code, 200)
+            self.assertEqual(free["values"]["los"], [1])
+            self.assertAlmostEqual(free["values"]["power"][0], 46 - 66.388, places=2)
+            grid["obstacles"] = [{"shape": "wall", "points_m": [[25, 25], [25, 45]],
+                                  "reflectivity": 0, "absorption": .5}]
+            code, wall = request("/api/coverage", grid)
+            self.assertEqual(code, 200)
+            self.assertEqual(wall["values"]["los"], [0])
+            self.assertAlmostEqual(wall["values"]["difference"][0], -3.0103, places=4)
+            code, ray = request("/api/coverage", dict(grid, point_m=[30, 40, 1.5]))
+            self.assertEqual(code, 200)
+            self.assertAlmostEqual(ray["power"], wall["values"]["power"][0], places=4)
+            self.assertEqual(ray["paths"][0]["kind"], "transmitted")
+            self.assertEqual(request("/api/coverage", dict(grid, spacing_m=0))[0], 400)
             self.assertEqual(request("/api/runs", scenario)[0], 400)
             self.assertEqual(request("/api/runs", scenario, "https://example.org")[0], 403)
             self.assertEqual(request("/api/runs/../../etc/passwd")[0], 404)

@@ -73,6 +73,29 @@ canvas { display: block; width: 100%; background: var(--base) }
 .floating { right: 18px; border: 1px solid #404854; border-radius: 7px; background: #22272ff5; box-shadow: 0 2px 10px #0003 }
 .layers { top: 18px; padding: 6px 9px 6px 13px; gap: 12px }
 .layers label { margin: 0; gap: 6px; cursor: pointer }
+.layers button { padding: 4px }
+#heat-controls {
+    position: fixed; margin: 0; inset: auto; width: min(330px, 94vw);
+    max-height: 75dvh; overflow: auto; padding: 16px; background: var(--panel);
+    border: 1px solid #495565; border-radius: 8px; box-shadow: 0 8px 36px #0007;
+}
+#heat-controls p { font-size: 12px }
+#heat-controls label { margin: 8px 0 }
+#heat-controls select { width: 56% }
+#heat-controls input[type=range] { padding: 0 }
+#probe, #heat-key, #path-details {
+    pointer-events: none; position: absolute; background: #151a22ef; color: #f3f6fa;
+    padding: 8px 12px; border: 1px solid #445061; border-radius: 6px;
+    font: 12px/1.55 system-ui, sans-serif; white-space: pre-line; font-variant-numeric: tabular-nums;
+}
+#probe { z-index: 2; max-width: 92%; overflow-wrap: anywhere }
+#heat-key { top: 18px; left: 16px; display: flex; align-items: center; gap: 8px; max-width: 48%; flex-wrap: wrap }
+#heat-key i { height: 7px; width: 84px; border-radius: 3px; background: linear-gradient(90deg,#2a245d,#3852ad,#17a4b8,#58d7a8,#fbd469,#ff6849) }
+#heat-key .binary { background: linear-gradient(90deg,#2a245d 50%,#58d7a8 50%) }
+#heat-key small { color: #b8c5d5; font-size: 11px }
+#path-details { right: 18px; bottom: 72px }
+body:has(#run-bar:not([hidden])) #heat-key { left: 16px; top: 65px }
+body:has(#run-bar:not([hidden])) #heat-key small { display: none }
 .zoom { bottom: 18px; gap: 1px; padding: 3px }
 .zoom output { width: 54px; text-align: center }
 .legend { bottom: 24px; left: 20px; pointer-events: none; color: #e0e6ef; text-shadow: 0 1px 3px #000 }
@@ -181,6 +204,8 @@ th, td { padding: 8px; text-align: left; border-bottom: 1px solid var(--line) }
 body:has(#run-bar:not([hidden])) main { min-height: 310px }
 @media (max-width: 1020px) {
     #overlay-control { top: 65px; left: auto; right: 18px }
+    #heat-key, body:has(#run-bar:not([hidden])) #heat-key { top: auto; bottom: 62px; max-width: 92% }
+    body:has(#run-bar:not([hidden])) #heat-key { bottom: 100px }
     #scale { bottom: 64px }
     #review { width: 315px }
 }
@@ -206,7 +231,10 @@ pre { white-space: pre-wrap; overflow: auto; max-height: 20rem; overflow-wrap: a
     #review { order: 1 }
     footer { order: 2 }
     #overlay-control { left: 8px; top: 8px; right: auto }
-    body:has(#run-bar:not([hidden])) .layers { display: none }
+    body:has(#run-bar:not([hidden])) .layers label:not(:has(#heatmap)) { display: none }
+    #heat-key small { display: none }
+    #heat-key, body:has(#run-bar:not([hidden])) #heat-key { top: 62px; bottom: auto; left: 8px; gap: 5px; font-size: 11px; max-width: 97% }
+    #path-details { right: 8px; bottom: 95px }
     #scale { bottom: 12px }
     body:has(#run-bar:not([hidden])) .zoom { bottom: 50px; right: 8px }
     body:has(#run-bar:not([hidden])) #stage { flex: none }

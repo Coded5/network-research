@@ -1,0 +1,22 @@
+#obstacle-tools { position: relative; }
+#obstacle-tools .obstacle-toggle {
+    width: 100%; flex-direction: column; gap: 4px; padding: 9px 0; margin-bottom: 3px;
+    border: 0; color: #c4cdd9; background: none; font-size: 12px;
+}
+#obstacle-tools .obstacle-toggle svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.obstacle-picker:popover-open {
+    position: fixed; margin: 0; inset: auto; width: 176px; padding: 4px;
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 3px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+    box-shadow: 0 4px 14px #0006;
+}
+.obstacle-picker[hidden] { display: none; }
+.obstacle-picker button { min-height: 54px; border: 0; background: none; color: #c4cdd9; flex-direction: column; gap: 2px; padding: 5px 2px; font-size: 12px; }
+.obstacle-picker button:hover, .obstacle-picker button[aria-pressed=true] { background: #2a405f; color: #a4ceff; }
+.obstacle-picker svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+#fields input[type=range] { width: 45%; accent-color: var(--blue); padding: 0; }
+.coordinates.pair { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+#fields output { min-width: 36px; text-align: right }
+@media(max-width:720px) {
+    #obstacle-tools { flex: none; min-width: 64px }
+}

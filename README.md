@@ -39,6 +39,44 @@ The `run` command prints the run ID to standard error before waiting for complet
 
 Each run retains its resolved scenario, copied inputs and hashes, generated INI, native output, logs, and normalized CSV. Each seed is a distinct simulator process with the seed mapped to OMNeT++ `seed-set`. CSV timestamps are in simulation nanoseconds. Scalar packet counts span the run, and vector rows record sample time. Missing requested metrics appear in the manifest. Benchmarks fail when a required metric is absent and compare canonical metric rows across repeat runs.
 
+## Obstacles and signal strength
+
+Import `scenarios/obstacle-demo.json` in Scenario builder, or run:
+
+```sh
+python3 -m netsim.cli run scenarios/obstacle-demo.json
+```
+
+Choose **Obstacles** and drag a rectangle, circle, ellipse or wall. For a polygon
+or polyline, click each vertex and press Enter or double-click to finish.
+Select the object to edit its dimensions, height, rotation and material.
+Vertex coordinates are in meters relative to the center, before rotation.
+Drawing an obstacle switches built-in and Friis scenarios to **Obstacle-aware**.
+In JSON, omit `channel` to select this model automatically when `obstacles` is nonempty.
+
+Reflectivity and absorption are power fractions. The remaining fraction passes
+through the obstacle once per ray segment. For example, 20% reflection and 30%
+absorption leave 50% transmission, a 3.01 dB loss on the direct path. Presets
+are illustrative, not measured material properties. The analytical model sums
+Friis power over the direct path and up to two specular bounces off vertical
+faces. It approximates curves with flat segments and omits phase cancellation,
+diffraction and ground reflections. Only objects in `obstacles` affect rays.
+
+Open the settings beside **Heatmap** in the builder or Results. Choose a cell
+or the strongest signal, adjust receiver height and grid spacing, or compare
+against free space. Large grids automatically use coarser spacing. Hover for
+values. Enable **Paths to selected UE** and select a device to inspect rays.
+The map always shows analytical estimates, not recorded samples. It uses
+configured cell power and antenna gain (defaults 46 dBm and 0 dBi). Estimated
+SINR assumes all other cells transmit across the full band and 290 K thermal
+noise. Map controls do not change simulation settings.
+
+Under **Simulation settings → Propagation**, `friis`, `obstacle` and `sionna`
+generate a gain trace in `inputs/propagation/` before simulation. Retries reuse
+that trace. The optional Sionna RT model requires `make propagation` and uses
+ITU properties rather than the analytical fractions. Use `obstacle` for custom
+coefficients or absorber material.
+
 ## Offline gain traces
 
 ```sh
@@ -54,7 +92,7 @@ The native prototype uses sample-and-hold and reciprocal downlink gain for uplin
 
 ## Verification status
 
-Local tests cover the runner lifecycle with simulated subprocesses, stable IDs and timestamps, run retry, cancellation, trace completeness and reciprocity, and native sample lookup at exact boundaries. The pinned native build passed the upstream downlink example and the two-cell benchmark smoke test. Both built-in and Friis trace-backed runs delivered 95 of 95 packets with seed 17. Independent validation of each NR measurement path and handover timing remains pending. Sionna RT scene execution, transmission and reflection reference checks, received-power and SINR comparison, and measured-data fidelity are pending. The reference benchmark compares trace intervals and repeats runs. Per-module scale sweeps, packet accounting through the cutoff, and separate engine initialization and event-loop performance counters remain open.
+Local tests cover the runner lifecycle with simulated subprocesses, stable IDs and timestamps, run retry, cancellation, trace completeness and reciprocity, and native sample lookup at exact boundaries. The pinned native build passed the upstream downlink example and the two-cell benchmark smoke test. Both built-in and Friis trace-backed runs delivered 95 of 95 packets with seed 17. The obstacle demo's initial analytical power matched the native downlink observation. A short Sionna RT run also completed with the generated scene. Independent checks of Sionna reflection, transmission, received power and SINR against reference measurements remain pending, as do NR measurement paths and handover timing. The reference benchmark compares trace intervals and repeats runs. Per-module scale sweeps, packet accounting through the cutoff, and separate engine initialization and event-loop performance counters remain open.
 
 ## Local GUI
 

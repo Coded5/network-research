@@ -359,6 +359,7 @@ function renderObjects() {
             };
         }
     }
+    renderObstacleObjects(root, query);
     if (!root.childElementCount) element("p", "No matching objects.", root);
 }
 function renderEditor() {
@@ -373,6 +374,7 @@ function renderEditor() {
     if (selected && !draft.cells.includes(selected) && !draft.ues.includes(selected) && !draft.obstacles.includes(selected)) selected = null;
     renderObjects();
     by("delete").disabled = !selected;
+    if (renderObstacleFields(group)) return;
     if (!selected) element("p", "Select a cell, UE or obstacle to edit its properties.", group);
     if (selected) {
         const node = selected, isCell = draft.cells.includes(node);
@@ -465,6 +467,7 @@ function renderEditor() {
 }
 function removeSelected() {
     if (!selected) return;
+    if (draft.obstacles.includes(selected)) return removeObstacle();
     const node = selected, isCell = draft.cells.includes(node);
     const list = isCell ? draft.cells : draft.ues;
     if (list.length === 1) {
@@ -651,7 +654,7 @@ function draw() {
     ];
     const points = [...scenario.cells.map(c => c.position_m),
         ...scenario.ues.flatMap(ue => [ue.position_m, position(ue, duration)]),
-        ...layoutPoints].filter(p => p.every(Number.isFinite));
+        ...(scenario.obstacles || []).flatMap(obstacleBounds), ...layoutPoints].filter(p => p.every(Number.isFinite));
     if (!points.length) return;
     fitBounds ??= [0, 1].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
     const [bx, byRange] = fitBounds;
@@ -662,6 +665,7 @@ function draw() {
         y: height / 2 + offset[1] + scale * (byRange[0] + byRange[1]) / 2};
     by("zoom").value = Math.round(zoom * 100) + "%";
     const xy = p => [frame.x + p[0] * frame.scale, frame.y - p[1] * frame.scale];
+    drawCoverage(ctx, scenario, width, height);
     if (by("grid").checked) {
         const base = 10 ** Math.floor(Math.log10(80 / scale));
         const step = [1, 2, 5, 10].find(n => n * base * scale >= 80) * base;
@@ -712,6 +716,8 @@ function draw() {
         ctx.strokeRect(x0, y0, bw, bh);
         ctx.restore();
     }
+    if (by("show-obstacles").checked) drawObstacles(ctx, scenario, xy, scale);
+    drawRays(ctx, scenario, xy, position);
     const line = (a, b, color, dash) => {
         ctx.strokeStyle = color; ctx.setLineDash(dash); ctx.beginPath();
         ctx.moveTo(...xy(a)); ctx.lineTo(...xy(b)); ctx.stroke(); ctx.setLineDash([]);
@@ -848,6 +854,7 @@ function setTool(next) {
     by("hint").textContent = page !== "builder" ? "" : tool === "select" ?
         "Drag to move  ·  Scroll to zoom  ·  Space + drag to pan" :
         tool === "pan" ? "Drag to pan  ·  V to select" : `Click to place ${tool === "ue" ? "UE" : tool + " cell"}  ·  Esc to cancel`;
+    obstacleToolChanged(next);
 }
 function place(kind, point) {
     addNode(kind !== "ue", kind === "ue" ? null : kind, point);
@@ -871,6 +878,7 @@ map.onpointerdown = event => {
             node = candidate;
         }
     }
+    if (obstacleDown(event, x, y, !!node)) return;
     if (tool !== "select") return place(tool, world(x, y));
     selected = drag = node;
     if (drag) map.setPointerCapture(event.pointerId);
@@ -881,6 +889,8 @@ map.onpointermove = event => {
     const point = pointer(event);
     const [x, y] = world(...point);
     by("cursor").value = `X ${x.toFixed(1)} m   Y ${y.toFixed(1)} m`;
+    probeCoverage(...point);
+    if (!pan && obstacleMove(event, ...point)) return;
     if (pan) {
         offset = point.map((p, i) => p - pan[i]);
         draw();
@@ -892,6 +902,7 @@ map.onpointermove = event => {
     }
 };
 map.onpointerup = map.onpointercancel = event => {
+    if (obstacleUp(event)) return;
     if (pan) { pan = null; draw(); }
     if (!drag) return;
     drag = null;
@@ -1027,6 +1038,8 @@ async function start() {
     trafficOptions = reference.traffic;
     metricNames = reference.metrics;
     cellClasses = reference.cell_classes || {};
+    initObstacles(reference.materials);
+    initCoverage();
     templates = reference.templates || [];
     if (templates.length) syncTemplateParams(templates[0].id);
     selected = draft.cells[0];
@@ -1094,6 +1107,7 @@ window.addEventListener("keydown", event => {
         return;
     }
     if (page !== "builder") return;
+    if (obstacleKey(event)) return;
     if (key === "delete") removeSelected();
     if (key === "f") fit();
     if (key === "v" || key === "escape") setTool("select");

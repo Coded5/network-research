@@ -5,7 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Network Simulation</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/obstacles.css">
 <script src="/playback.js" defer></script>
+<script src="/coverage.js" defer></script>
+<script src="/obstacles.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -48,13 +51,44 @@
 <button data-tool="pico" data-icon="pico" draggable="true">Pico</button>
 <button data-tool="femto" data-icon="femto" draggable="true">Femto</button>
 <button data-tool="ue" data-icon="ue" draggable="true" title="Add user equipment">UE</button>
+<div id="obstacle-tools"></div>
 <hr>
 <button id="delete" data-icon="trash" title="Delete selected object (Delete)">Delete</button>
 </div>
 <section id="stage" aria-label="Network map">
 <div class="viewport">
 <canvas id="map" aria-label="XY topology preview. Use the inspector to edit positions with the keyboard."></canvas>
-<div class="floating layers"><label><input id="grid" type="checkbox" checked>Grid</label><label><input id="show-coverage" type="checkbox" checked>Coverage</label><label><input id="routes" type="checkbox" checked>Routes</label></div>
+<div class="floating layers"><label><input id="grid" type="checkbox" checked>Grid</label><label><input id="routes" type="checkbox" checked>Routes</label><label><input id="heatmap" type="checkbox" checked>Heatmap</label><button id="map-options" data-icon="settings" popovertarget="heat-controls" title="Heatmap and ray settings"></button></div>
+<section id="heat-controls" popover>
+<h2>Coverage estimate</h2>
+<p>Friis + obstacle rays, not recorded samples. SINR and interference assume all cells transmit across the full band.</p>
+<label>Measurement <select id="heat-mode">
+<option value="power">Received power</option><option value="cell">Strongest cell regions</option><option value="path_loss">Path loss</option>
+<option value="interference">Interference</option><option value="sinr">SINR</option><option value="los">Line of sight</option>
+<option value="reflected">Reflected power</option><option value="difference">Change vs free space</option>
+</select></label>
+<label>Transmitter <select id="heat-source"></select></label>
+<label>Receiver height (m) <input type="number" id="heat-height" min="0" step=".1" value="1.5"></label>
+<label>Grid spacing <select id="heat-step">
+<option value="10">Draft · 10 m</option><option value="5">Low · 5 m</option><option value="2" selected>Medium · 2 m</option><option value="1">High · 1 m</option><option value=".5">Ultra · 0.5 m</option><option value="custom">Custom</option>
+</select></label>
+<label hidden id="custom-spacing">Spacing (m) <input type="number" min=".1" step=".1" value="2" id="heat-spacing"></label>
+<label>Opacity <input type="range" id="heat-opacity" min="0" max="100" value="65"></label>
+<label>Automatic range <input type="checkbox" id="auto-range" checked></label>
+<div id="limits" hidden><label>Minimum <input id="heat-min" type="number" value="-120"></label><label>Maximum <input id="heat-max" type="number" value="-40"></label></div>
+<label>Include reflections <input id="heat-reflections" type="checkbox" checked></label>
+<label>Include absorption <input id="heat-absorption" type="checkbox" checked></label>
+<label>Contours <input id="contours" type="checkbox"></label>
+<label>Cell boundaries <input id="boundaries" type="checkbox"></label>
+<label>Show obstacles <input id="show-obstacles" type="checkbox" checked></label>
+<label>Nominal cell radii <input id="show-coverage" type="checkbox"></label>
+<label>Paths to selected UE <input id="show-rays" type="checkbox"></label>
+<p id="ray-key" hidden>Green: direct · blue: reflected · orange: transmitted · red: blocked. Select one UE on the map.</p>
+<button id="recalculate">Recalculate coverage</button>
+</section>
+<div id="heat-key" hidden></div>
+<output id="probe" hidden></output>
+<div id="path-details" hidden></div>
 <div class="floating zoom"><button id="minus" data-icon="minus" title="Zoom out"></button><output id="zoom"></output><button id="plus" data-icon="plus" title="Zoom in"></button><button id="fit" class="divided" data-icon="fit" title="Fit scenario (F)"></button></div>
 <div class="legend" id="map-legend"><span>Cell</span><span>UE</span><span>Route</span></div>
 <label class="floating" id="overlay-control" hidden>Overlay <select id="overlay"></select></label>
