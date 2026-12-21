@@ -60,12 +60,41 @@ Local tests cover the runner lifecycle with simulated subprocesses, stable IDs a
 
 Run `make gui` after `make python`, or run `python -m netsim.cli gui`
 from the project directory, and open
-`http://127.0.0.1:8765`. The builder opens the reference scenario. Drag a cell
-or UE on the map, or edit its coordinates and other parameters in the inspector.
-Import and export schema-v1 JSON. Prepared trace paths are relative to the
-directory where you launch the GUI. Run `make cpp` before launching a simulation.
-Use Run history to reopen completed runs and replay the planned routes alongside
-the recorded metrics.
+`http://127.0.0.1:8765`. Switching workspaces keeps your current draft.
+
+- **Scenario builder** opens the reference scenario. Choose a cell type or UE and
+  click the map to place it, or drag it from the toolbar. Select an object on
+  the map or in Objects to edit its properties. Drag to move it. Use Topology
+  templates to replace the cell layout.
+- **Simulation settings** controls timing, seeds, carrier, propagation,
+  interference, scheduling, handover and recorded metrics. The editor displays
+  duration in seconds and frequency in MHz. JSON keeps the schema-v1 units.
+- **Traffic** configures UDP traffic. Select a group name in the table to edit
+  that group and see which UEs it serves.
+- **Results** opens run history, replay, metrics and logs. Choose a seed, click
+  a UE or select it under Device to filter the charts. Use **All UEs** to compare
+  devices. The map is read-only. Return to Scenario builder to edit the draft.
+
+In replay, press Space to play or pause, Left/Right to step between recorded
+timestamps, and Home/End to jump to either end. Drag the timeline or click a
+chart to seek. Hover over a chart to read the last sample at the pointer time.
+**Add chart** compares measurements on the same clock. **Export CSV** saves the
+selected seed's original measurements, including timestamps in nanoseconds.
+
+When `metrics` is omitted, the CLI, GUI and Python runner request every applicable
+metric: packets sent and received, packet delay, serving cell, serving SINR,
+interference power and data SINR. Trace propagation also records received power.
+An explicit list, including `[]`, overrides the defaults. Use **Simulation
+settings → Recorded metrics** to change the selection. Rebuild with `make cpp`
+if an older build lacks the interference hook. Runs without downlink receptions
+may have no downlink samples. Existing runs keep their original measurements.
+
+Scroll to zoom, hold Space and drag to pan, or press `F` to fit the map.
+Use `V` to select, `Esc` to cancel placement, and `Delete` to remove a selection.
+Use `Ctrl+Z` and `Ctrl+Shift+Z` to undo and redo (Command on macOS).
+Export JSON to keep your work across reloads. Prepared trace paths are relative
+to the directory where you launch the GUI. Run `make cpp` before launching a
+simulation.
 
 Use `--root` and `--build` before `gui` to select another run directory and
 build manifest. Use `gui --port 8766` if the default port is occupied.
@@ -116,12 +145,11 @@ before conversion to dB. Each seed's raw `interference.csv` also contains the
 allocated RB count for weighting across samples.
 
 
-During replay, the map labels each UE with its latest recorded interference
-power at or before the selected time. A pink ring marks a positive value.
-The result summary reports the number of reception samples with interference
-and the peak mean power per allocated RB. Enable `interference_power` under
-Recorded metrics before running to collect these observations. The
-`interference_power` series shows their exact simulation timestamps.
+During replay, choose **Interference power** under Overlay to color UEs by the
+latest recorded value at or before the replay time. Gray means no sample yet,
+not zero interference. The legend uses the selected seed's range. The UE inspector
+shows each measurement's own sample time. The summary reports the number of
+reception samples with interference and the peak mean power per allocated RB.
 
 The initial reference scenario supplies traffic to one UE. To generate
 neighboring-cell data interference under fixed association, assign another

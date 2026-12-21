@@ -13,6 +13,7 @@ from .traffic import ARRIVALS, DIRECTIONS, INTERVAL_ARRIVALS, PROFILES
 
 ASSETS = Path(__file__).with_name("gui_assets")
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+          "/playback.js": ("playback.js", "text/javascript"),
           "/style.css": ("style.css", "text/css")}
 
 
@@ -81,7 +82,7 @@ def handler(runner, workspace):
                 return [json.loads(p.read_text()) for p in statuses
                         if re.fullmatch("[a-f0-9]{32}", p.parent.name)
                         and p.resolve().is_relative_to(runner.root)]
-            if write and path in {"/api/runs", "/api/validate"}:
+            if write and path in {"/api/runs", "/api/validate", "/api/resolve"}:
                 size = int(self.headers.get("Content-Length", "0"))
                 if self.headers.get_content_type() != "application/json" or not 0 < size <= 2_000_000:
                     raise ValueError("Expected a JSON scenario of at most 2 MB")
@@ -96,6 +97,8 @@ def handler(runner, workspace):
                 if path == "/api/validate":
                     runner.validate(scenario)
                     return {"valid": True}
+                if path == "/api/resolve":
+                    return runner.validate(scenario)
                 if not runner.build_path.is_file():
                     raise ValueError("Build manifest is missing. Run make cpp first.")
                 return {"run_id": runner.submit(scenario)}
