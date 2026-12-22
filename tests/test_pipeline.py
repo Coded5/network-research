@@ -117,6 +117,38 @@ Path("raw.csv").write_text(
             self.assertEqual(finish(active)["state"], "cancelled")
             self.assertEqual(finish(queued)["state"], "cancelled")
 
+    def test_seeds_run_in_parallel_and_first_failure_wins(self):
+        self.scenario["seeds"] = [17, 18, 19]
+        self.scenario["metrics"] = ["packets_sent"]
+        export = self.fake("exporter", 'Path("raw.csv").write_text("type,module,name,value,vectime,vecvalue\\n")\n')
+        for fail, expected in ((None, "succeeded"), ("18", "failed")):
+            simulator = self.fake("simulator", f"""
+import sys, time
+time.sleep(.5)
+if Path.cwd().name == {fail!r}:
+    sys.exit(3)
+Path("native.sca").write_text("scalar evidence")
+""")
+            build = self.root / "build.json"
+            build.write_text(json.dumps({"opp_run": simulator, "scavetool": export,
+                                         "library_paths": [], "ned_paths": [], "libraries": []}))
+            with Runner(self.root / "runs", build, workers=1, timeout_s=5, seed_workers=3) as runner:
+                started = time.monotonic()
+                run = runner.submit(self.scenario)
+                while runner.status(run)["state"] not in TERMINAL:
+                    self.assertLess(time.monotonic() - started, 5)
+                    time.sleep(0.02)
+                result = runner.results(run)
+            self.assertEqual(result["state"], expected, result)
+            # Three 0.5 s simulators in parallel finish well before 1.5 s of sequential work would.
+            self.assertLess(time.monotonic() - started, 1.2)
+            seeds = [attempt["seed"] for attempt in result["attempts"]]
+            self.assertEqual(seeds, sorted(seeds))
+            if fail:
+                self.assertIn("exited 3", result["error"])
+            else:
+                self.assertEqual(seeds, [17, 18, 19])
+
     def test_obstacle_power_matches_map_and_rejects_stale_trace(self):
         scenario = resolve(json.loads(Path("scenarios/obstacle-demo.json").read_text()))
         source = generate(scenario, self.root, scenario["channel"]["interval_ns"])

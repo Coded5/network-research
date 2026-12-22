@@ -1,10 +1,11 @@
 import csv
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from netsim.results import normalize
+from netsim.results import export_filter, normalize
 from netsim.scenario import ini, resolve
 from netsim.traffic import expand, profile_scenario
 from netsim.traffic_results import summarize
@@ -79,6 +80,42 @@ class Traffic(unittest.TestCase):
             rows = [(r["entity_id"], r["metric"], r["direction"], r["value"]) for r in csv.DictReader(stream)]
         self.assertEqual(rows[:3], [("ue0", "packets_sent", "downlink", "2"), ("ue0", "packets_sent", "uplink", "1"),
                                     ("ue0", "packets_received", "uplink", "1")])
+
+    def test_only_the_vectors_that_are_read_are_recorded(self):
+        lines = ini(self.groups({}), 17).splitlines()
+        self.assertEqual(lines.count("**.vector-recording = false"), 1)
+        self.assertNotIn("**.vector-recording = true", lines)
+        # OMNeT++ uses the first matching entry, so the catch-all must follow the specific ones.
+        self.assertLess(lines.index("**.endToEndDelay:vector.vector-recording = true"),
+                        lines.index("**.vector-recording = false"))
+
+    def test_export_filter_selects_only_statistics_that_are_read(self):
+        s = self.groups({})
+        names = set(re.findall(r'name =~ "([^"]+)"', export_filter(s)))
+        self.assertLessEqual({"packetSent:count", "packetReceived:count", "endToEndDelay:vector",
+                              "packetSent:vector(packetBytes)", "packetReceived:vector(packetBytes)"}, names)
+        legacy = dict(s)
+        del legacy["traffic_groups"]
+        self.assertNotIn("packetSent:vector(packetBytes)", export_filter(legacy))
+
+    def test_numerology_sets_slot_length_and_resource_block_count(self):
+        s = self.groups({})
+        self.assertIn("*.carrierAggregation.componentCarrier[0].numerologyIndex = 0", ini(s, 17).splitlines())
+        self.assertNotIn("numerology_index", s["carrier"])
+        raw = json.loads(json.dumps(s))
+        raw["carrier"].update(numerology_index=2, bandwidth_hz=8_640_000)
+        lines = ini(resolve(raw), 17).splitlines()
+        # 8.64 MHz is 48 resource blocks at 15 kHz spacing and 12 at 60 kHz.
+        for line in ("*.carrierAggregation.componentCarrier[0].numerologyIndex = 2",
+                     "*.carrierAggregation.componentCarrier[0].numBands = 12"):
+            self.assertIn(line, lines)
+        for bad in (3, -1, True):
+            raw["carrier"]["numerology_index"] = bad
+            with self.assertRaises(ValueError):
+                resolve(raw)
+        raw["carrier"].update(numerology_index=2, bandwidth_hz=8_640_000 + 180_000)
+        with self.assertRaises(ValueError):
+            resolve(raw)
 
     def test_full_buffer_and_one_shot_arrivals(self):
         s = self.groups({"arrival": "full_buffer", "payload_bytes": 1400, "deadline_s": 1},

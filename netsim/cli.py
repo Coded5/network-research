@@ -32,6 +32,8 @@ def main():
     parser.add_argument("--build", default="build/native/build.json")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--timeout-s", type=float, default=300)
+    parser.add_argument("--seed-workers", type=int, default=1,
+                        help="simulate this many seeds of one run at the same time (default 1)")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("gui").add_argument("--port", type=int, default=8765)
     for name in ("validate", "run", "trace", "benchmark"):
@@ -96,7 +98,8 @@ def main():
                             diffuse=args.diffuse, diffraction=args.diffraction)
             print(path)
             return 0
-        with Runner(args.root, args.build, workers=args.workers, timeout_s=args.timeout_s) as runner:
+        with Runner(args.root, args.build, workers=args.workers, timeout_s=args.timeout_s,
+                    seed_workers=args.seed_workers) as runner:
             if args.command == "gui":
                 from .gui import serve
                 serve(runner, args.port)

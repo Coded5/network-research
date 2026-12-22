@@ -224,9 +224,22 @@ drain time. Legacy `traffic` scenarios retain their deterministic starts.
 
 The three-seed good-channel fixture delivered every measured packet. URLLC
 deadline success was zero for its 1 ms application deadline. These UDP profiles
-use the framework's existing radio scheduling. Historical week-2 loss remains
-unexplained because its input configuration and layer counters are unavailable.
-Application delivery alone cannot establish radio-interface compliance.
+use the framework's existing radio scheduling. Application delivery alone cannot
+establish radio-interface compliance.
+
+Downlink delay in Simu5G is about four slots plus a fraction of a slot, and it is set
+by the carrier numerology. A 32 B packet to an unloaded UE took 4.4 ms at the default
+15 kHz spacing, 2.3 ms at 30 kHz and 1.1 ms at 60 kHz, so a 1 ms deadline cannot be
+met at any FR1 numerology. Set `carrier.numerology_index` (0 to 2, default 0) to
+choose the spacing. The resource block count becomes
+`bandwidth_hz / (180 kHz x 2^numerology_index)`, so `bandwidth_hz` must be a
+multiple of that block width.
+
+Run time grows with the number of UEs. Startup takes 3 s at 100 UEs, 6 s at 200 and
+21 s at 400, mostly INET computing routes. The event loop then takes about 25 ms of
+wall time per UE per simulated second. A 1,000-device run of 11 simulated seconds takes
+about 13.5 minutes, so raise `--timeout-s` above its 300 s default for large runs.
+`--seed-workers N` simulates N seeds of one run at the same time (default 1).
 
 Set `direction` to `downlink`, `uplink` or `both`. With `both`, each UE carries one
 flow each way at the full rate, and results are listed separately.
