@@ -1,16 +1,102 @@
 const by = id => document.getElementById(id);
-const map = by("map"), chart = by("chart");
+const map = by("map");
 const CELL_STYLES = {
     macro: {color: "#63e6be", shape: "triangle", size: 9},
     micro: {color: "#74c0fc", shape: "square", size: 7},
-    pico: {color: "#ffd43b", shape: "diamond", size: 6.5},
-    femto: {color: "#da77f2", shape: "ring", size: 5.5},
-    default: {color: "#78e4d2", shape: "square", size: 6},
+    pico: {color: "#d4a0ff", shape: "diamond", size: 6.5},
+    femto: {color: "#ef93b2", shape: "ring", size: 5.5},
+    default: {color: "#5edbca"},
 };
+const icons = {
+    radio: "M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0M7 7q-4 5 0 10M17 7q4 5 0 10M4 4q-6 8 0 16M20 4q6 8 0 16",
+    layers: "M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+    settings: "M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M6 4h4v4H6zM14 10h4v4h-4zM8 16h4v4H8z",
+    traffic: "M3 7h17l-4-4m4 14H3l4 4",
+    chart: "M3 3v18h18M8 16v-5m5 5V5m5 11V8",
+    check: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3 3 7-7",
+    play: "M6 4v16l14-8z",
+    begin: "M5 5v14M19 5 8 12l11 7z", end: "M19 5v14M5 5l11 7-11 7z",
+    previous: "M15 5l-7 7 7 7", next: "M9 5l7 7-7 7",
+    import: "M3 14v6h18v-6M12 3v12l5-5m-5 5-5-5",
+    export: "M3 14v6h18v-6M12 15V3l5 5m-5-5L7 8",
+    undo: "M9 4 3 10l6 6M3 10h11q7 0 7 9",
+    redo: "M15 4l6 6-6 6m6-6H10q-7 0-7 9",
+    layout: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+    panel: "M2 4h20v16H2zM15 4v16",
+    select: "M4 3l16 8-7 2-3 8z",
+    pan: "M7 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7q0 7-7 7-4 0-6-4l-4-6q0-3 3-2l2 3",
+    macro: "M8 21l4-13 4 13M10 16h4M9 5q-3 3 0 6M15 5q3 3 0 6M6 2q-6 6 0 12M18 2q6 6 0 12M6 21h12",
+    micro: "M12 9v12M8 21h8M9 5q-4 4 0 8M15 5q4 4 0 8M6 2q-6 7 0 14M18 2q6 7 0 14",
+    pico: "M12 10v10M7 20h10M8 6q-4 4 0 8M16 6q4 4 0 8M10 10a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+    femto: "M3 14h18v6H3zM7 17h1m3 0h1M9 10q3-3 6 0M6 7q6-6 12 0",
+    ue: "M8 2h8q2 0 2 2v16q0 2-2 2H8q-2 0-2-2V4q0-2 2-2M11 18h2",
+    trash: "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
+    minus: "M5 12h14", plus: "M5 12h14M12 5v14", close: "M5 5l14 14M19 5 5 19",
+    fit: "M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6",
+};
+function icon(node, name = node.dataset.icon) {
+    node.dataset.icon = name;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", icons[name]);
+    svg.append(path);
+    node.prepend(svg);
+}
+document.querySelectorAll("[data-icon]").forEach(node => icon(node));
 let draft, metricNames, interferenceModels, interferenceDefaults, trafficOptions, cellClasses = {}, templates = [];
 let activeTemplate = "", templateParams = {};
-let selected, frame, drag, run, rows = [], clock = 0;
+let selected, frame, drag, run, clock = 0;
 let playing = false, last = 0, generation = 0;
+let page = "builder", tool = "select", category = "General", activeGroup = 0;
+let zoom = 1, pan, space = false;
+let offset = [0, 0], fitBounds;
+const revisions = [];
+let revision = -1;
+
+function checkpoint() {
+    const json = JSON.stringify(draft);
+    if (json === revisions[revision]) return;
+    revisions.splice(revision + 1);
+    revisions.push(json);
+    by("notice").textContent = "";
+    if (revisions.length > 50) revisions.shift();
+    revision = revisions.length - 1;
+    by("undo").disabled = !revision;
+    by("redo").disabled = true;
+}
+function restore(delta) {
+    if (!revisions[revision + delta]) return;
+    revision += delta;
+    draft = JSON.parse(revisions[revision]);
+    selected = [...draft.cells, ...draft.ues, ...draft.obstacles].find(node => node.id === selected?.id);
+    by("undo").disabled = !revision;
+    by("redo").disabled = revision === revisions.length - 1;
+    renderEditor(); fit();
+}
+function workspace(next) {
+    generation++;
+    stop(); run = null; clock = 0;
+    page = next;
+    const builder = page === "builder", results = page === "results";
+    for (const button of document.querySelectorAll("[data-page]")) {
+        if (button.dataset.page === page) button.setAttribute("aria-current", "page");
+        else button.removeAttribute("aria-current");
+    }
+    for (const id of ["palette", "editor", "templates", "toggle-panel"]) by(id).hidden = !builder;
+    by("stage").hidden = !builder && !results;
+    by("settings").hidden = page !== "settings";
+    by("traffic").hidden = page !== "traffic";
+    by("run-bar").hidden = !results;
+    resetPlayback();
+    by("commands").hidden = by("launch").hidden = results;
+    by("result").hidden = by("playback").hidden = true;
+    by("empty").hidden = false;
+    by("notice").textContent = by("cursor").textContent = "";
+    setTool("select");
+    renderEditor(); fit();
+}
 
 async function api(path, body) {
     const response = await fetch(path, body === undefined ? {} : {
@@ -46,30 +132,48 @@ function section(parent, name, open = false) {
     element("summary", name, node);
     return node;
 }
-function field(parent, title, object, key, choices, redraw = draw) {
+function field(parent, title, object, key, choices, redraw = draw, scale = 1) {
     const label = element("label", title, parent);
     const input = element(choices ? "select" : "input", "", label);
     if (choices) options(input, choices, object[key]);
     else {
         input.type = typeof object[key] === "number" ? "number" : "text";
         input.step = "any";
-        input.value = object[key] ?? "";
+        input.value = input.type === "number" ? object[key] / scale : object[key] ?? "";
     }
-    input.oninput = () => {
-        object[key] = input.type === "number" ? input.valueAsNumber : input.value;
+    const update = () => {
+        if (input.type === "number" && !input.value && input.required) return;
+        const value = input.valueAsNumber * scale;
+        object[key] = input.type === "number" ? (scale > 1 ? Math.round(value) : value) : input.value;
         redraw();
     };
+    if (choices) input.addEventListener("change", update);
+    else {
+        if (input.type === "number") {
+            input.required = true;
+            input.addEventListener("change", () => {
+                if (!input.value && input.required) input.value = object[key] / scale;
+            });
+        }
+        input.oninput = update;
+    }
     return input;
 }
 // Groups claim UEs in list order.
 const groupOf = (groups, index) => groups.find(group => (index -= group.ue_count) < 0);
-function renderTraffic(root, open) {
-    const panel = section(root, "Traffic", open);
-    panel.id = "traffic";
-    const refresh = () => { renderEditor(); draw(); };
+function renderTraffic(panel) {
+    panel.replaceChildren();
+    element("h2", "Traffic profiles", panel);
+    const refresh = () => { checkpoint(); renderEditor(); };
     const groups = draft.traffic_groups;
     if (!groups) {
-        for (const key of Object.keys(draft.traffic)) field(panel, key.replaceAll("_", " "), draft.traffic, key);
+        const box = element("fieldset", "", panel);
+        element("legend", "Periodic downlink", box);
+        element("p", "All UEs receive the same UDP traffic. Use groups for different profiles or uplink traffic.", box);
+        field(box, "Payload (bytes)", draft.traffic, "packet_bytes");
+        field(box, "Interval (ms)", draft.traffic, "interval_ns", null, draw, 1e6);
+        field(box, "Start (s)", draft.traffic, "start_ns", null, draw, 1e9);
+        field(box, "Stop (s)", draft.traffic, "stop_ns", null, draw, 1e9);
         element("button", "Use traffic groups", panel).onclick = () => {
             const t = draft.traffic;
             draft.traffic_groups = [{name: "default", ue_count: draft.ues.length, direction: "downlink",
@@ -79,40 +183,74 @@ function renderTraffic(root, open) {
         };
         return;
     }
-    let first = 0;
-    groups.forEach((group, index) => {
-        const box = element("fieldset", "", panel);
-        element("legend", group.name, box);
-        const members = draft.ues.slice(first, first += group.ue_count || 0).map(ue => ue.id);
-        element("p", "UEs: " + (members.join(", ") || "none"), box);
-        field(box, "Name", group, "name").onchange = refresh;
-        const preset = {name: ""};
-        field(box, "Apply preset", preset, "name", ["", ...Object.keys(trafficOptions.profiles)], () => {
-            delete group.deadline_s;
-            Object.assign(group, trafficOptions.profiles[preset.name]);
-            refresh();
+    activeGroup = Math.min(activeGroup, groups.length - 1);
+    const status = element("p", "", panel);
+    const table = element("table", "", panel);
+    const head = element("tr", "", table);
+    for (const text of ["Group", "UEs", "Direction", "Arrival", "Payload", "Mean offered load"])
+        element("th", text, head);
+    const body = element("tbody", "", table);
+    const box = element("fieldset", "", panel);
+    const group = groups[activeGroup];
+    const title = element("legend", group.name, box);
+    const members = element("p", "", box);
+    function summarize() {
+        title.textContent = group.name;
+        body.replaceChildren();
+        let first = 0;
+        groups.forEach((item, index) => {
+            const row = element("tr", "", body);
+            const button = element("button", item.name || "Unnamed", element("td", "", row));
+            button.setAttribute("aria-pressed", index === activeGroup);
+            button.onclick = () => { activeGroup = index; renderEditor(); };
+            const rate = item.arrival === "full_buffer" ? 8 * draft.carrier.bandwidth_hz :
+                8 * item.payload_bytes / (trafficOptions.interval_arrivals.includes(item.arrival)
+                    ? item.interval_s : item.stop_s - item.start_s);
+            const load = rate * item.ue_count * (item.direction === "both" ? 2 : 1);
+            const offered = Number.isFinite(load) && load > 0 ? `${(load / 1000).toLocaleString()} kbit/s` : "—";
+            for (const text of [item.ue_count, item.direction, item.arrival, `${item.payload_bytes} B`, offered])
+                element("td", text, row);
+            if (index === activeGroup) {
+                const ids = draft.ues.slice(first, first + item.ue_count).map(ue => ue.id);
+                members.textContent = "UEs: " + (ids.join(", ") || "none");
+            }
+            first += item.ue_count;
         });
-        field(box, "Number of UEs", group, "ue_count").onchange = refresh;
-        field(box, "Direction", group, "direction", trafficOptions.directions);
-        field(box, "Arrivals", group, "arrival", trafficOptions.arrivals, () => {
-            if (trafficOptions.interval_arrivals.includes(group.arrival)) group.interval_s ??= 0.02;
-            refresh();
-        });
-        field(box, "Payload (bytes)", group, "payload_bytes");
-        if (trafficOptions.interval_arrivals.includes(group.arrival)) field(box, "Mean interval (s)", group, "interval_s");
-        field(box, "Start (s)", group, "start_s");
-        field(box, "Stop (s)", group, "stop_s");
-        const deadline = {value: group.deadline_s};
-        field(box, "Deadline (s, optional)", deadline, "value", null, () => {
-            if (Number.isFinite(deadline.value)) group.deadline_s = deadline.value;
-            else delete group.deadline_s;
-        }).type = "number";
-        if (groups.length > 1) element("button", "Remove group", box).onclick = () => {
-            groups.splice(index, 1);
-            groups[Math.max(0, index - 1)].ue_count += group.ue_count;
-            refresh();
-        };
+        status.textContent = `${first} of ${draft.ues.length} UEs assigned in scenario order.`;
+        status.classList.toggle("warning", first !== draft.ues.length);
+        if (first !== draft.ues.length) status.append(" Adjust counts to match the number of UEs.");
+    }
+    summarize();
+    field(box, "Name", group, "name", null, summarize);
+    const preset = {name: ""};
+    field(box, "Apply preset", preset, "name", ["", ...Object.keys(trafficOptions.profiles)], () => {
+        delete group.deadline_s;
+        Object.assign(group, trafficOptions.profiles[preset.name]);
+        refresh();
+    }).options[0].text = "Choose a profile";
+    field(box, "Number of UEs", group, "ue_count", null, summarize).min = "1";
+    field(box, "Direction", group, "direction", trafficOptions.directions, summarize);
+    field(box, "Arrivals", group, "arrival", trafficOptions.arrivals, () => {
+        if (trafficOptions.interval_arrivals.includes(group.arrival)) group.interval_s ??= 0.02;
+        refresh();
     });
+    field(box, "Payload (bytes)", group, "payload_bytes", null, summarize);
+    if (trafficOptions.interval_arrivals.includes(group.arrival))
+        field(box, "Mean interval (ms)", group, "interval_s", null, summarize, .001);
+    field(box, "Start (s)", group, "start_s", null, summarize);
+    field(box, "Stop (s)", group, "stop_s", null, summarize);
+    const deadline = {value: group.deadline_s};
+    const optional = field(box, "Deadline (ms, optional)", deadline, "value", null, () => {
+        if (Number.isFinite(deadline.value)) group.deadline_s = deadline.value;
+        else delete group.deadline_s;
+    }, .001);
+    optional.type = "number";
+    optional.required = false;
+    if (groups.length > 1) element("button", "Remove group", box).onclick = () => {
+        groups.splice(activeGroup, 1);
+        groups[Math.max(0, activeGroup - 1)].ue_count += group.ue_count;
+        refresh();
+    };
     element("button", "Add traffic group", panel).onclick = () => {
         const donor = groups.findLast(group => group.ue_count > 1);
         if (!donor) {
@@ -123,6 +261,7 @@ function renderTraffic(root, open) {
         let i = 1;
         while (groups.some(group => group.name === "group" + i)) i++;
         groups.push({...groups.at(-1), name: "group" + i, ue_count: 1});
+        activeGroup = groups.length - 1;
         refresh();
     };
 }
@@ -153,17 +292,15 @@ async function applySelectedTemplate() {
         }
     }
     selected = draft.cells[0];
+    by("template-dialog").close();
+    checkpoint(); renderEditor(); fit();
     by("notice").textContent = `Applied template: ${activeTemplate} (${draft.cells.length} cells).`;
-    renderEditor(); draw();
 }
-function renderEditor() {
-    const trafficOpen = by("traffic")?.open;
-    const root = by("fields");
-    root.replaceChildren();
-    if (!selected || ![...draft.cells, ...draft.ues].includes(selected))
-        selected = draft.cells[0] || draft.ues[0];
+function renderTemplates() {
+    const topo = by("template-fields");
+    topo.replaceChildren();
+    by("template-error").textContent = "";
     if (templates.length) {
-        const topo = section(root, "Topology template", false);
         const picker = element("select", "", element("label", "Preset", topo));
         for (const item of templates) {
             picker.add(new Option(`${item.category}: ${item.name}`, item.id));
@@ -171,7 +308,7 @@ function renderEditor() {
         if (!activeTemplate || !templates.some(t => t.id === activeTemplate))
             syncTemplateParams(templates[0].id);
         picker.value = activeTemplate;
-        picker.onchange = () => { syncTemplateParams(picker.value); renderEditor(); };
+        picker.onchange = () => { syncTemplateParams(picker.value); renderTemplates(); };
         const spec = templates.find(t => t.id === activeTemplate);
         if (spec) {
             const desc = element("p", spec.description, topo);
@@ -197,27 +334,66 @@ function renderEditor() {
             applyBtn.className = "primary";
             applyBtn.onclick = async () => {
                 by("notice").textContent = "";
-                try { await applySelectedTemplate(); } catch (error) { report(error); }
+                try { await applySelectedTemplate(); } catch (error) { by("template-error").textContent = error.message; }
             };
         }
     }
-    const nodes = [...draft.cells, ...draft.ues];
-    const group = section(root, "Nodes", true);
-    const select = element("select", "", element("label", "Selected node", group));
-    nodes.forEach((node, i) => select.add(new Option(node.id, i)));
-    select.value = nodes.indexOf(selected);
-    select.onchange = () => { selected = nodes[select.value]; renderEditor(); draw(); };
+}
+function renderObjects() {
+    const root = by("objects"), query = by("search").value.toLowerCase();
+    const closed = [...root.querySelectorAll("details:not([open])")].map(d => d.dataset.kind);
+    root.replaceChildren();
+    for (const [kind, list] of [["Cells", draft.cells], ["UEs", draft.ues]]) {
+        const matches = list.filter(node => node.id.toLowerCase().includes(query));
+        if (!matches.length) continue;
+        const group = section(root, `${kind} (${matches.length})`, !!query || !closed.includes(kind));
+        group.dataset.kind = kind;
+        for (const node of matches) {
+            const button = element("button", node.id, group);
+            icon(button, kind === "Cells" ? node.cell_class || "macro" : "ue");
+            button.setAttribute("aria-pressed", node === selected);
+            button.onclick = () => {
+                selected = node;
+                setTool("select");
+                renderEditor(); draw();
+            };
+        }
+    }
+    renderObstacleObjects(root, query);
+    if (!root.childElementCount) element("p", "No matching objects.", root);
+}
+function renderEditor() {
+    const scenario = run?.scenario || draft;
+    by("counts").textContent = `${scenario.cells.length} cells  ·  ${scenario.ues.length} UE${scenario.ues.length === 1 ? "" : "s"}`;
+    if (scenario.obstacles?.length) by("counts").append(`  ·  ${scenario.obstacles.length} obstacle${scenario.obstacles.length === 1 ? "" : "s"}`);
+    if (page === "settings") return renderSettings();
+    if (page === "traffic") return renderTraffic(by("traffic"));
+    if (page !== "builder") return;
+    const group = by("fields");
+    group.replaceChildren();
+    if (selected && !draft.cells.includes(selected) && !draft.ues.includes(selected) && !draft.obstacles.includes(selected)) selected = null;
+    renderObjects();
+    by("delete").disabled = !selected;
+    if (renderObstacleFields(group)) return;
+    if (!selected) element("p", "Select a cell, UE or obstacle to edit its properties.", group);
     if (selected) {
-        const node = selected, old = node.id, isCell = draft.cells.includes(node);
-        const name = field(group, "ID", node, "id", null, draw);
+        const node = selected, isCell = draft.cells.includes(node);
+        let old = node.id;
+        const name = field(group, isCell ? "Cell ID" : "UE ID", node, "id", null, draw);
         name.onchange = () => {
+            if (!node.id || [...draft.cells, ...draft.ues, ...draft.obstacles].some(other => other !== node && other.id === node.id)) {
+                node.id = name.value = old;
+                by("notice").textContent = "Choose a unique, non-empty ID.";
+                draw(); return;
+            }
             if (isCell) {
                 draft.ues.filter(ue => ue.serving_cell === old).forEach(ue => ue.serving_cell = node.id);
                 if (draft.x2_links) {
                     draft.x2_links = draft.x2_links.map(pair => pair.map(id => id === old ? node.id : id));
                 }
             }
-            renderEditor();
+            old = node.id;
+            renderObjects(); draw();
         };
         if (isCell) {
             const classProxy = {cell_class: node.cell_class || ""};
@@ -287,56 +463,120 @@ function renderEditor() {
             }
         }
         if (!isCell) field(group, "Serving cell", node, "serving_cell", draft.cells.map(c => c.id));
-        const remove = element("button", "Remove selected node", group);
-        remove.onclick = () => {
-            const list = isCell ? draft.cells : draft.ues;
-            if (list.length === 1) {
-                by("notice").textContent = "Keep at least one gNB and one UE.";
-                return;
-            }
-            const dependents = draft.ues.filter(ue => ue.serving_cell === node.id);
-            if (isCell && dependents.length) {
-                const replacement = prompt("Reassign affected UEs to a cell ID", list.find(c => c !== node).id);
-                if (!list.some(c => c !== node && c.id === replacement)) return;
-                dependents.forEach(ue => ue.serving_cell = replacement);
-            }
-            if (list === draft.ues && draft.traffic_groups) {
-                const groups = draft.traffic_groups, group = groupOf(groups, list.indexOf(node));
-                if (group && !--group.ue_count) groups.splice(groups.indexOf(group), 1);
-            }
-            list.splice(list.indexOf(node), 1);
-            if (isCell) {
-                if (draft.x2_links) draft.x2_links = draft.x2_links.filter(p => !p.includes(node.id));
-                markCustomTopology();
-            }
-            renderEditor();
-            draw();
-        };
     }
-    const sim = section(root, "Simulation");
-    field(sim, "Warm-up (s)", draft, "warmup_s");
-    field(sim, "Duration (ns)", draft, "duration_ns");
+}
+function removeSelected() {
+    if (!selected) return;
+    if (draft.obstacles.includes(selected)) return removeObstacle();
+    const node = selected, isCell = draft.cells.includes(node);
+    const list = isCell ? draft.cells : draft.ues;
+    if (list.length === 1) {
+        by("notice").textContent = "Keep at least one cell and one UE.";
+        return;
+    }
+    const dependents = draft.ues.filter(ue => ue.serving_cell === node.id);
+    if (isCell && dependents.length) {
+        const replacement = prompt("Reassign affected UEs to a cell ID", list.find(c => c !== node).id);
+        if (!list.some(c => c !== node && c.id === replacement)) return;
+        dependents.forEach(ue => ue.serving_cell = replacement);
+    }
+    if (!isCell && draft.traffic_groups) {
+        const groups = draft.traffic_groups, group = groupOf(groups, list.indexOf(node));
+        if (group && !--group.ue_count) groups.splice(groups.indexOf(group), 1);
+    }
+    list.splice(list.indexOf(node), 1);
+    if (isCell) {
+        if (draft.x2_links) draft.x2_links = draft.x2_links.filter(p => !p.includes(node.id));
+        markCustomTopology();
+    }
+    checkpoint(); renderEditor(); draw();
+}
+function autoChannel(type) {
+    return {type, depth: 1, transmission: true, resolution: 24,
+        interval_ns: Math.min(draft.duration_ns, 100000000), no_path_floor_db: -300};
+}
+function renderSettings() {
+    const root = by("settings");
+    root.replaceChildren();
+    element("h2", "Simulation settings", root);
+    const nav = element("nav", "", root);
+    function panel(title, help) {
+        const button = element("button", title, nav);
+        button.onclick = () => { category = title; renderSettings(); };
+        if (category === title) button.setAttribute("aria-current", "page");
+        const content = element("article", "", root);
+        content.hidden = category !== title;
+        element("h3", title, content);
+        element("p", help, content);
+        return content;
+    }
+    const sim = panel("General", "Set the simulation time and repeat the scenario with one or more random seeds.");
+    const duration = field(sim, "Duration (s)", draft, "duration_ns", null, draw, 1e9);
+    duration.min = "0.000000002";
+    let original = draft.duration_ns;
+    duration.onchange = () => {
+        if (draft.traffic.stop_ns === original) draft.traffic.stop_ns = draft.duration_ns;
+        for (const group of draft.traffic_groups || [])
+            if (group.stop_s === original / 1e9) group.stop_s = draft.duration_ns / 1e9;
+        original = draft.duration_ns;
+    };
+    field(sim, "Warm-up (s)", draft, "warmup_s").min = "0";
     const seed = {list: draft.seeds.join(", ")};
     field(sim, "Seeds (comma separated)", seed, "list", null, () => {
         draft.seeds = seed.list.split(",").map(item => item.trim() ? Number(item) : null);
     });
-    field(sim, "Association", draft, "association", ["fixed", "handover"], () => { renderEditor(); draw(); });
-    field(sim, "Scheduler", draft, "scheduler", ["maxci", "pf"]);
-    const carrier = section(root, "Carrier");
-    for (const key of Object.keys(draft.carrier)) field(carrier, key.replaceAll("_", " "), draft.carrier, key);
-    renderTraffic(root, trafficOpen);
-    const channel = section(root, "Channel", draft.channel.type === "trace");
-    field(channel, "Model", draft.channel, "type", ["builtin", "trace"], () => {
-        draft.channel = draft.channel.type === "trace"
-            ? {type: "trace", csv: "", manifest: "", no_path_floor_db: -300} : {type: "builtin"};
+    const carrier = panel("Radio & carrier", "Use a bandwidth in multiples of 0.18 MHz (one resource block).");
+    field(carrier, "Carrier ID", draft.carrier, "id");
+    field(carrier, "Frequency (MHz)", draft.carrier, "frequency_hz", null, draw, 1e6);
+    const bandwidth = field(carrier, "Bandwidth (MHz)", draft.carrier, "bandwidth_hz", null, draw, 1e6);
+    bandwidth.step = bandwidth.min = "0.18";
+    bandwidth.max = "49.14";
+    const blocks = element("p", "", carrier);
+    const showBlocks = () => {
+        const count = draft.carrier.bandwidth_hz / 180000;
+        blocks.textContent = Number.isInteger(count) ? `${count} resource blocks` : "Choose a whole number of resource blocks.";
+    };
+    bandwidth.addEventListener("input", showBlocks);
+    showBlocks();
+    const channel = panel("Propagation", "Draw obstacles in the builder to use reflection, absorption and transmission. Automatic models generate a gain trace before each run.");
+    const models = {builtin: "Simu5G built-in", friis: "Friis · free space", obstacle: "Obstacle-aware", sionna: "Sionna RT · optional", trace: "External trace"};
+    const model = field(channel, "Model", draft.channel, "type", Object.keys(models), () => {
+        const type = draft.channel.type;
+        if (type === "builtin") draft.metrics = draft.metrics.filter(key => key !== "received_power");
+        else if (metricNames.every(name => name === "received_power" || draft.metrics.includes(name)) && !draft.metrics.includes("received_power"))
+            draft.metrics.push("received_power");
+        draft.channel = type === "trace" ? {type, csv: "", manifest: "", no_path_floor_db: -300} :
+            type === "builtin" ? {type} : autoChannel(type);
         renderEditor();
     });
+    for (const option of model.options) {
+        option.text = models[option.value];
+        option.disabled = draft.obstacles.length > 0 && ["builtin", "friis"].includes(option.value);
+    }
+    if (["friis", "obstacle", "sionna"].includes(draft.channel.type)) {
+        const interval = field(channel, "Sample interval (ms)", draft.channel, "interval_ns", null, draw, 1e6);
+        interval.min = "0.000001";
+        if (draft.channel.type !== "friis") {
+            const depth = field(channel, "Reflection depth", draft.channel, "depth", [0, 1, 2], () => {
+                draft.channel.depth = Number(draft.channel.depth);
+            });
+            depth.options[0].text = "Off";
+            const resolution = field(channel, "Curved surface segments", draft.channel, "resolution");
+            resolution.min = 8; resolution.max = 64; resolution.step = 1;
+            const transmit = element("input", "", element("label", "Allow transmission", channel));
+            transmit.type = "checkbox";
+            transmit.checked = draft.channel.transmission;
+            transmit.onchange = () => { draft.channel.transmission = transmit.checked; };
+        }
+        if (draft.channel.type === "sionna")
+            element("p", "Requires make propagation. Uses ITU material properties instead of slider values. Custom coefficients and RF absorbers require the obstacle-aware model.", channel);
+    }
     if (draft.channel.type === "trace") {
         field(channel, "Gain CSV path", draft.channel, "csv");
         field(channel, "Manifest path", draft.channel, "manifest");
-        field(channel, "No-path floor (dB)", draft.channel, "no_path_floor_db");
     }
-    const interference = section(root, "Downlink interference");
+    if (draft.channel.type !== "builtin") field(channel, "No-path floor (dB)", draft.channel, "no_path_floor_db");
+    const interference = panel("Downlink interference", "Applies to downlink data. Uplink and channel feedback use the native model.");
     field(interference, "Model", draft.interference, "model", interferenceModels, () => {
         const model = draft.interference.model;
         draft.interference = {model};
@@ -350,15 +590,33 @@ function renderEditor() {
     if (draft.interference.model === "rician") {
         field(interference, "Rician K-factor (dB)", draft.interference, "k_db");
     }
-    const metrics = section(root, "Recorded metrics");
+    const scheduling = panel("Scheduling", "MaxCI prioritizes the best channel. Proportional fair balances channel quality and past throughput.");
+    const scheduler = field(scheduling, "Scheduler", draft, "scheduler", ["maxci", "pf"]);
+    scheduler.options[0].text = "MaxCI";
+    scheduler.options[1].text = "Proportional fair";
+    const handover = panel("Handover", "Handover needs multiple cells and a moving UE. Edit X2 neighbors in each cell’s properties.");
+    field(handover, "Association", draft, "association", ["fixed", "handover"]);
+    const metrics = panel("Recorded metrics", "All available measurements are on by default. Received power requires a gain trace.");
+    const actions = element("div", "", metrics);
+    actions.className = "actions";
+    for (const title of ["Record all", "Clear all"]) {
+        element("button", title, actions).onclick = () => {
+            draft.metrics = title === "Clear all" ? [] : availableMetrics();
+            checkpoint(); renderSettings();
+        };
+    }
     for (const key of metricNames) {
-        const checkbox = element("input", "", element("label", key.replaceAll("_", " "), metrics));
+        const checkbox = element("input", "", element("label", metricTitle(key), metrics));
         checkbox.type = "checkbox";
         checkbox.checked = draft.metrics.includes(key);
+        checkbox.disabled = !checkbox.checked && !availableMetrics().includes(key);
         checkbox.onchange = () => {
             draft.metrics = checkbox.checked ? [...draft.metrics, key] : draft.metrics.filter(m => m !== key);
         };
     }
+}
+function availableMetrics() {
+    return metricNames.filter(key => key !== "received_power" || draft.channel.type !== "builtin");
 }
 function surface(canvas) {
     const {width, height} = canvas.getBoundingClientRect();
@@ -370,9 +628,22 @@ function surface(canvas) {
     ctx.font = "12px monospace";
     return {ctx, width, height};
 }
+function fit() {
+    zoom = 1;
+    offset = [0, 0];
+    fitBounds = null;
+    draw();
+}
+function magnify(factor, x = map.clientWidth / 2, y = map.clientHeight / 2) {
+    const next = Math.max(.1, Math.min(40, zoom * factor));
+    offset = [x - map.clientWidth / 2, y - map.clientHeight / 2]
+        .map((p, i) => p + (offset[i] - p) * next / zoom);
+    zoom = next;
+    draw();
+}
 function draw() {
     const scenario = run?.scenario || draft;
-    if (!scenario) return;
+    if (!scenario || by("stage").hidden) return;
     const {ctx, width, height} = surface(map);
     const duration = scenario.duration_ns / 1e9;
     const position = (ue, time) => ue.position_m.map((p, i) => p + ue.velocity_mps[i] * time);
@@ -383,28 +654,36 @@ function draw() {
     ];
     const points = [...scenario.cells.map(c => c.position_m),
         ...scenario.ues.flatMap(ue => [ue.position_m, position(ue, duration)]),
-        ...layoutPoints].filter(p => p.every(Number.isFinite));
+        ...(scenario.obstacles || []).flatMap(obstacleBounds), ...layoutPoints].filter(p => p.every(Number.isFinite));
     if (!points.length) return;
-    if (!drag) {
-        const bounds = [0, 1].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
-        const scale = Math.min(Math.max(1, width - 100) / Math.max(10, bounds[0][1] - bounds[0][0]),
-            Math.max(1, height - 100) / Math.max(10, bounds[1][1] - bounds[1][0]));
-        frame = {scale, x: width / 2 - scale * (bounds[0][0] + bounds[0][1]) / 2,
-            y: height / 2 + scale * (bounds[1][0] + bounds[1][1]) / 2};
-    }
+    fitBounds ??= [0, 1].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
+    const [bx, byRange] = fitBounds;
+    const scale = zoom * Math.min(width * .57 / Math.max(10, bx[1] - bx[0]),
+        height * .61 / Math.max(10, byRange[1] - byRange[0]));
+    if (!scale) return;
+    frame = {scale, x: width / 2 + offset[0] - scale * (bx[0] + bx[1]) / 2,
+        y: height / 2 + offset[1] + scale * (byRange[0] + byRange[1]) / 2};
+    by("zoom").value = Math.round(zoom * 100) + "%";
     const xy = p => [frame.x + p[0] * frame.scale, frame.y - p[1] * frame.scale];
-    const step = 10 ** Math.ceil(Math.log10(45 / frame.scale));
-    ctx.strokeStyle = "#324661";
-    ctx.fillStyle = "#bacbda";
-    for (let x = Math.ceil(-frame.x / frame.scale / step) * step; xy([x, 0])[0] < width; x += step) {
-        const [px] = xy([x, 0]);
-        ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, height); ctx.stroke();
-        ctx.fillText(x.toPrecision(4), px + 3, height - 8);
-    }
-    for (let y = Math.floor(frame.y / frame.scale / step) * step; xy([0, y])[1] < height; y -= step) {
-        const [, py] = xy([0, y]);
-        ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(width, py); ctx.stroke();
-        ctx.fillText(y.toPrecision(4), 4, py - 4);
+    drawCoverage(ctx, scenario, width, height);
+    if (by("grid").checked) {
+        const base = 10 ** Math.floor(Math.log10(80 / scale));
+        const step = [1, 2, 5, 10].find(n => n * base * scale >= 80) * base;
+        const spacing = step * scale / 5;
+        ctx.fillStyle = "#8290a3";
+        ctx.font = "11px monospace";
+        for (const [axis, length, origin] of [[0, width, frame.x], [1, height, frame.y]]) {
+            for (let i = Math.ceil(-origin / spacing); origin + i * spacing < length; i++) {
+                const p = Math.round(origin + i * spacing) + .5;
+                ctx.strokeStyle = i % 5 ? "#7383991c" : "#8e9fb72e";
+                ctx.beginPath();
+                ctx.moveTo(axis ? 0 : p, axis ? p : 0);
+                ctx.lineTo(axis ? width : p, axis ? p : height);
+                ctx.stroke();
+                if (!(i % 5)) ctx.fillText(`${Number(((axis ? -i : i) * step / 5).toPrecision(6))} m`,
+                    axis ? 5 : p + 4, axis ? p - 5 : 16);
+            }
+        }
     }
     // Draw layout overlays (roads and buildings) beneath nodes.
     for (const road of layout.roads || []) {
@@ -437,6 +716,8 @@ function draw() {
         ctx.strokeRect(x0, y0, bw, bh);
         ctx.restore();
     }
+    if (by("show-obstacles").checked) drawObstacles(ctx, scenario, xy, scale);
+    drawRays(ctx, scenario, xy, position);
     const line = (a, b, color, dash) => {
         ctx.strokeStyle = color; ctx.setLineDash(dash); ctx.beginPath();
         ctx.moveTo(...xy(a)); ctx.lineTo(...xy(b)); ctx.stroke(); ctx.setLineDash([]);
@@ -454,25 +735,70 @@ function draw() {
             const [cx, cy] = xy(cell.position_m);
             ctx.save();
             ctx.strokeStyle = style.color;
-            ctx.globalAlpha = 0.22;
-            ctx.beginPath();
-            ctx.arc(cx, cy, radiusM * frame.scale, 0, Math.PI * 2);
-            ctx.stroke();
+            const radius = radiusM * scale;
+            ctx.fillStyle = style.color;
+            for (const fraction of [1, .5]) {
+                ctx.globalAlpha = fraction === 1 ? .37 : .17;
+                ctx.beginPath();
+                ctx.arc(cx, cy, radius * fraction, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.globalAlpha = .045;
+                ctx.fill();
+            }
             ctx.restore();
         }
     }
     for (const ue of scenario.ues) {
-        line(ue.position_m, position(ue, duration), "#f7bd76", [6, 5]);
-        const association = run && rows.findLast(r => r.metric === "serving_cell" &&
-            r.entity_id === ue.id && r.t <= clock);
-        const cell = scenario.cells.find(c => c.id === (association?.value ??
-            (scenario.association === "fixed" ? ue.serving_cell : null)));
-        if (cell) line(position(ue, clock), cell.position_m, "#658ba0", [2, 4]);
+        if (by("routes").checked && ue.velocity_mps.some(v => v)) {
+            const end = position(ue, duration);
+            line(ue.position_m, end, "#ffb865", [6, 5]);
+            ctx.save();
+            ctx.translate(...xy(end));
+            ctx.rotate(Math.atan2(-ue.velocity_mps[1], ue.velocity_mps[0]));
+            ctx.beginPath(); ctx.moveTo(-8, -5); ctx.lineTo(0, 0); ctx.lineTo(-8, 5); ctx.stroke();
+            ctx.restore();
+        }
+        const cell = scenario.cells.find(c => c.id === (run ? servingCell(ue) : ue.serving_cell));
+        if (cell) line(position(ue, clock), cell.position_m, "#aabed5", [3, 4]);
+        if (run && by("overlay").value === "mobility")
+            line(ue.position_m, position(ue, clock), "#ffb865", []);
+    }
+    function marker(node, x, y, color, symbol, title) {
+        const active = run ? node.id === by("device").value : page === "builder" && node === selected;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.fillStyle = "#18232d";
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.translate(-12, -12);
+        ctx.lineCap = ctx.lineJoin = "round";
+        ctx.stroke(new Path2D(icons[symbol]));
+        ctx.translate(12, 12);
+        if (active) {
+            ctx.strokeStyle = "#70aeff";
+            ctx.beginPath(); ctx.arc(0, 0, 23, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.font = "600 13px system-ui";
+        ctx.textAlign = "center";
+        const w = ctx.measureText(title).width + 18;
+        ctx.fillStyle = active ? "#2a4b74" : "#222932";
+        const top = symbol === "ue" ? -51 : 28;
+        const labelX = Math.max(w / 2 - x, Math.min(0, width - x - w / 2));
+        ctx.beginPath(); ctx.roundRect(labelX - w / 2, top, w, 23, 5); ctx.fill();
+        ctx.fillStyle = "#edf2f8";
+        ctx.fillText(title, labelX, top + 16);
+        ctx.restore();
     }
     for (const cell of scenario.cells) {
         const [x, y] = xy(cell.position_m);
         const style = CELL_STYLES[cell.cell_class] || CELL_STYLES.default;
-        const s = style.size;
+        if (scenario.cells.length < 30 || (!run && selected === cell)) {
+            const color = run && by("overlay").value === "serving_cell" ? cellColor(cell.id) : style.color;
+            marker(cell, x, y, color, cell.cell_class || "macro", cell.id);
+            continue;
+        }
+        const s = style.size || 6;
         ctx.fillStyle = style.color;
         ctx.beginPath();
         if (style.shape === "triangle") {
@@ -488,85 +814,111 @@ function draw() {
         if (style.shape === "ring") {
             ctx.strokeStyle = style.color; ctx.beginPath(); ctx.arc(x, y, s + 3, 0, Math.PI * 2); ctx.stroke();
         }
-        if (!run && cell === selected) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
-        ctx.fillStyle = style.color;
-        const tag = cell.cell_class ? `${cell.id} (${cell.cell_class})` : cell.id;
-        ctx.fillText(tag, x + 10, y - 8);
+        if (zoom > 2) ctx.fillText(cell.id, x + 10, y - 8);
     }
+    const devices = scenario.ues.map(ue => xy(position(ue, clock)));
     for (const [index, ue] of scenario.ues.entries()) {
-        const [x, y] = xy(position(ue, clock));
-        ctx.fillStyle = "#f7bd76";
+        const [x, y] = devices[index];
+        const compact = devices.length >= 20 || devices.some(([a, b], i) =>
+            i !== index && Math.abs(x - a) < 90 && Math.abs(y - b) < 45) ||
+            scenario.cells.some(cell => {
+                const [a, b] = xy(cell.position_m);
+                return Math.abs(x - a) < 50 && Math.abs(y - b) < 60;
+            });
+        const color = run ? overlayColor(ue) : "#ffb865";
+        if (!compact || (run ? by("device").value === ue.id : page === "builder" && selected === ue)) {
+            const group = scenario.traffic_groups && groupOf(scenario.traffic_groups, index);
+            marker(ue, x, y, color, "ue", !run && group ? `${ue.id} (${group.name})` : ue.id);
+            continue;
+        }
+        ctx.fillStyle = color;
         ctx.beginPath();
         ctx.arc(x, y, 6, 0, Math.PI * 2);
         ctx.fill();
-        if (!run && ue === selected) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
-        const group = scenario.traffic_groups && groupOf(scenario.traffic_groups, index);
-        ctx.fillText(group ? `${ue.id} (${group.name})` : ue.id, x + 10, y - 8);
+        if (zoom > 2) ctx.fillText(ue.id, x + 10, y - 8);
     }
-    if (run) {
-        const latest = new Map();
-        for (const row of rows) {
-            if (row.metric === "interference_power" && row.time_ns && row.t <= clock)
-                latest.set(row.entity_id, row);
-        }
-        for (const ue of scenario.ues) {
-            const sample = latest.get(ue.id);
-            if (!sample) continue;
-            const power = Number(sample.value);
-            if (!Number.isFinite(power) || power < 0) continue;
-            const [x, y] = xy(position(ue, clock));
-            if (power > 0) {
-                ctx.strokeStyle = "#f08b9d";
-                ctx.beginPath();
-                ctx.arc(x, y, 12, 0, Math.PI * 2);
-                ctx.stroke();
-            }
-            ctx.fillStyle = "#f08b9d";
-            const label = power === 0 ? "I = 0 W/RB" : `I = ${power.toExponential(2)} W/RB`;
-            ctx.fillText(label, x + 10, y + 16);
-        }
-    }
-    by("interference-map-note").hidden = !run;
-    if (run) drawChart();
+    if (run && !by("playback").hidden) updatePlayback(devices);
 }
 function pointer(event) {
     const box = map.getBoundingClientRect();
     return [event.clientX - box.left, event.clientY - box.top];
 }
+function world(x, y) {
+    return [(x - frame.x) / frame.scale, (frame.y - y) / frame.scale];
+}
+function setTool(next) {
+    tool = next;
+    for (const button of document.querySelectorAll("[data-tool]"))
+        button.setAttribute("aria-pressed", button.dataset.tool === tool);
+    map.className = tool === "select" ? "" : tool === "pan" ? "pan" : "place";
+    by("hint").textContent = page !== "builder" ? "" : tool === "select" ?
+        "Drag to move  ·  Scroll to zoom  ·  Space + drag to pan" :
+        tool === "pan" ? "Drag to pan  ·  V to select" : `Click to place ${tool === "ue" ? "UE" : tool + " cell"}  ·  Esc to cancel`;
+    obstacleToolChanged(next);
+}
+function place(kind, point) {
+    addNode(kind !== "ue", kind === "ue" ? null : kind, point);
+    setTool("select");
+}
 map.onpointerdown = event => {
-    if (run || !frame) return;
+    if (!frame || !event.isPrimary || event.button > 1) return;
     const [x, y] = pointer(event);
-    const node = [...draft.cells, ...draft.ues].find(n => Math.hypot(
-        x - frame.x - n.position_m[0] * frame.scale,
-        y - frame.y + n.position_m[1] * frame.scale) < 14);
-    if (!node) return;
+    if (run && event.button === 0 && !by("playback").hidden && inspectAt(x, y)) return;
+    if (space || tool === "pan" || event.button === 1 || page === "results") {
+        pan = [x - offset[0], y - offset[1]];
+        map.setPointerCapture(event.pointerId);
+        return;
+    }
+    let node, nearest = 20;
+    for (const candidate of [...draft.cells, ...draft.ues]) {
+        const [cx, cy] = candidate.position_m;
+        const distance = Math.hypot(x - frame.x - cx * frame.scale, y - frame.y + cy * frame.scale);
+        if (distance <= nearest) {
+            nearest = distance;
+            node = candidate;
+        }
+    }
+    if (obstacleDown(event, x, y, !!node)) return;
+    if (tool !== "select") return place(tool, world(x, y));
     selected = drag = node;
-    map.setPointerCapture(event.pointerId);
+    if (drag) map.setPointerCapture(event.pointerId);
     renderEditor(); draw();
 };
 map.onpointermove = event => {
-    if (!drag) return;
-    const [x, y] = pointer(event);
-    drag.position_m[0] = Math.round((x - frame.x) / frame.scale * 100) / 100;
-    drag.position_m[1] = Math.round((frame.y - y) / frame.scale * 100) / 100;
-    draw();
+    if (!frame || !event.isPrimary) return;
+    const point = pointer(event);
+    const [x, y] = world(...point);
+    by("cursor").value = `X ${x.toFixed(1)} m   Y ${y.toFixed(1)} m`;
+    probeCoverage(...point);
+    if (!pan && obstacleMove(event, ...point)) return;
+    if (pan) {
+        offset = point.map((p, i) => p - pan[i]);
+        draw();
+    } else if (drag) {
+        drag.position_m[0] = Math.round(x * 100) / 100;
+        drag.position_m[1] = Math.round(y * 100) / 100;
+        if (draft.cells.includes(drag)) markCustomTopology();
+        draw();
+    }
 };
-map.onpointerup = map.onpointercancel = () => {
+map.onpointerup = map.onpointercancel = event => {
+    if (obstacleUp(event)) return;
+    if (pan) { pan = null; draw(); }
     if (!drag) return;
-    if (draft.cells.includes(drag)) markCustomTopology();
     drag = null;
-    renderEditor(); draw();
+    checkpoint(); renderEditor(); draw();
 };
-function addNode(cell, cellClass = null, positionXY = null) {
+map.onwheel = event => {
+    event.preventDefault();
+    magnify(event.deltaY < 0 ? 1.2 : 1 / 1.2, ...pointer(event));
+};
+function addNode(cell, cellClass, [x, y]) {
     const list = cell ? draft.cells : draft.ues;
     const prefix = cell ? (cellClass || "cell") : "ue";
     let i = 1;
-    while ([...draft.cells, ...draft.ues].some(n => n.id === `${prefix}-${i}` || n.id === prefix + i)) i++;
-    const [sx, sy, sz] = selected?.position_m || [0, 0, 0];
-    const x = positionXY ? positionXY[0] : sx + 8;
-    const y = positionXY ? positionXY[1] : sy + 8;
+    while ([...draft.cells, ...draft.ues, ...draft.obstacles].some(n => n.id === `${prefix}-${i}` || n.id === prefix + i)) i++;
     const spec = cell && cellClass ? cellClasses[cellClass] : null;
-    const z = spec ? spec.height_m : (cell ? Math.max(0, sz) : sz);
+    const z = spec ? spec.height_m : 1.5;
     const node = {id: `${prefix}-${i}`, position_m: [Math.round(x * 100) / 100, Math.round(y * 100) / 100, z]};
     if (spec) {
         node.cell_class = cellClass;
@@ -578,59 +930,27 @@ function addNode(cell, cellClass = null, positionXY = null) {
     list.push(node);
     if (!cell && draft.traffic_groups) draft.traffic_groups.at(-1).ue_count++;
     selected = node;
-    renderEditor(); draw();
+    by("search").value = "";
+    checkpoint(); renderEditor(); draw();
 }
 map.ondragover = event => {
-    if (run || !frame) return;
+    if (page !== "builder" || !frame) return;
     event.preventDefault();
     map.classList.add("drop-active");
 };
 map.ondragleave = () => map.classList.remove("drop-active");
 map.ondrop = event => {
     map.classList.remove("drop-active");
-    if (run || !frame) return;
+    if (page !== "builder" || !frame) return;
     event.preventDefault();
-    const cellClass = event.dataTransfer.getData("text/plain");
-    if (!cellClasses[cellClass]) return;
-    const [px, py] = pointer(event);
-    const wx = (px - frame.x) / frame.scale;
-    const wy = (frame.y - py) / frame.scale;
-    addNode(true, cellClass, [wx, wy]);
+    const kind = event.dataTransfer.getData("text/plain");
+    if (Object.hasOwn(cellClasses, kind) || kind === "ue") place(kind, world(...pointer(event)));
 };
-const seriesKey = row => [row.metric, row.entity_id, row.peer_id, row.direction].filter(Boolean).join(" / ");
-function drawChart() {
-    const {ctx, width, height} = surface(chart);
-    const data = seriesData;
-    by("sample").textContent = "";
-    if (!data.length) { ctx.fillStyle = "#bacbda"; ctx.fillText("No numeric time series", 12, 25); return; }
-    const end = run.scenario.duration_ns / 1e9, pad = 34;
-    const x = t => pad + t / end * (width - pad - 8);
-    const y = v => height - 20 - (v - range[0]) / (range[1] - range[0] || 1) * (height - 42);
-    ctx.fillStyle = "#bacbda";
-    ctx.fillText(range[1].toPrecision(3), 3, 18);
-    ctx.fillText(range[0].toPrecision(3), 3, height - 8);
-    ctx.fillText(data[0].unit, width - 32, height - 5);
-    ctx.strokeStyle = "#78e4d2";
-    ctx.beginPath();
-    data.forEach((row, i) => ctx[i ? "lineTo" : "moveTo"](x(row.t), y(Number(row.value))));
-    ctx.stroke();
-    ctx.strokeStyle = "#f7bd76";
-    ctx.beginPath(); ctx.moveTo(x(clock), 8); ctx.lineTo(x(clock), height - 14); ctx.stroke();
-    const sample = data.findLast(row => row.t <= clock);
-    by("sample").textContent = sample ? `${sample.value} ${sample.unit} at ${sample.t.toFixed(3)} s` : "Before first sample";
-}
-let seriesData = [], range = [0, 0];
-function chooseSeries() {
-    seriesData = rows.filter(row => row.time_ns && seriesKey(row) === by("series").value &&
-        Number.isFinite(Number(row.value)));
-    range = seriesData.reduce(([lo, hi], row) => [Math.min(lo, row.value), Math.max(hi, row.value)],
-        [Infinity, -Infinity]);
-    drawChart();
-}
 function showClock(time) {
     clock = time;
     by("time").value = clock;
-    by("clock").value = clock.toFixed(3) + " s";
+    by("clock").value = `${clock.toFixed(3)} / ${by("time").max} s`;
+    by("clock").title = stamp(clock);
     draw();
 }
 function tick(now) {
@@ -668,66 +988,40 @@ function showTraffic(groups) {
 }
 async function readSeed() {
     const token = ++generation;
-    rows = [];
-    seriesData = [];
-    by("summary").replaceChildren();
-    if (run.status.state === "succeeded") by("log").hidden = true;
+    stop();
+    resetPlayback();
+    showClock(0);
     const seed = by("seed").value;
     if (run.status.state === "succeeded") {
         const {csv} = await api(`/api/runs/${run.status.run_id}/${seed}/metrics`);
         if (token !== generation) return;
-        const [columns, ...lines] = csv.trim().split(/\r?\n/);
-        // The runner writes IDs, numbers and fixed unit names without embedded CSV delimiters.
-        const keys = columns.split(",");
-        rows = lines.map(line => Object.fromEntries(line.split(",").map((value, i) => [keys[i], value])))
-            .map(row => ({...row, t: Number(row.time_ns) / 1e9})).sort((a, b) => a.t - b.t);
-        const total = metric => {
-            const values = rows.filter(r => r.metric === metric);
-            return values.length ? values.reduce((count, row) => count + Number(row.value), 0) : null;
-        };
-        const sent = total("packets_sent"), received = total("packets_received");
-        // Full-buffer sources overflow their queue by design.
-        const saturated = run.scenario.traffic_groups?.some(group => group.arrival === "full_buffer");
-        const ratio = saturated ? "not meaningful with full-buffer traffic" : sent && received !== null ? (received / sent * 100).toFixed(1) + "%" : "Unavailable";
-        element("p", `Sent ${sent ?? "unavailable"} · Received ${received ?? "unavailable"} · Delivery ${ratio}`, by("summary"));
         const attempt = run.result?.attempts.find(a => String(a.seed) === seed);
-        if (attempt?.traffic) showTraffic(attempt.traffic);
-        const interference = rows.filter(row => row.metric === "interference_power");
-        if (interference.length) {
-            const active = interference.filter(row => Number(row.value) > 0);
-            const peak = interference.reduce((value, row) => Math.max(value, Number(row.value)), 0);
-            element("p", `Interference measured in ${active.length} of ${interference.length} reception samples. Peak mean power per allocated RB: ${peak.toExponential(3)} W/RB.`, by("summary"));
-        } else {
-            element("p", "Interference power was not recorded in this run. Enable interference_power under Recorded metrics for a new run.", by("summary"));
-        }
-        const missing = attempt?.unavailable_metrics || [];
-        if (missing.length) element("p", "Unavailable · " + missing.join(", "), by("summary"));
+        loadPlayback(csv, attempt);
     }
-    options(by("series"), [...new Set(rows.filter(r => r.time_ns && Number.isFinite(Number(r.value))).map(seriesKey))]);
-    chooseSeries();
-    draw();
 }
 async function openRun(id) {
     const token = ++generation;
     const data = await api("/api/runs/" + id);
     if (token !== generation) return;
     stop();
+    if (run?.status.run_id !== id) {
+        fitBounds = null;
+        zoom = 1;
+        offset = [0, 0];
+    }
     run = data;
-    rows = [];
-    seriesData = [];
-    by("editor").hidden = true;
-    by("review").hidden = false;
-    by("map-title").textContent = "Run map · planned route";
+    by("empty").hidden = true;
+    by("result").hidden = false;
+    renderEditor();
     by("state").textContent = data.status.state + (data.result?.error ? " · " + data.result.error : "");
     const active = ["queued", "running"].includes(data.status.state);
     by("cancel").hidden = !active;
-    by("playback").hidden = data.status.state !== "succeeded";
     const previous = by("seed").value;
     options(by("seed"), data.scenario.seeds, data.scenario.seeds.includes(Number(previous)) ? previous : null);
     by("time").max = data.scenario.duration_ns / 1e9;
     by("time").step = "any";
-    showClock(0);
     await readSeed();
+    if (run !== data) return;
     if (active) {
         const stage = generation;
         setTimeout(() => {
@@ -744,79 +1038,140 @@ async function start() {
     trafficOptions = reference.traffic;
     metricNames = reference.metrics;
     cellClasses = reference.cell_classes || {};
+    initObstacles(reference.materials);
+    initCoverage();
     templates = reference.templates || [];
     if (templates.length) syncTemplateParams(templates[0].id);
-    renderEditor(); draw();
+    selected = draft.cells[0];
+    checkpoint(); workspace("builder");
     await refreshHistory();
 }
-for (const chip of document.querySelectorAll(".tower-chip")) {
-    chip.onclick = () => addNode(true, chip.dataset.class);
+for (const chip of document.querySelectorAll("[data-tool]")) {
+    chip.onclick = event => {
+        setTool(chip.dataset.tool);
+        if (!event.detail && chip.draggable && frame) place(tool, world(map.clientWidth / 2, map.clientHeight / 2));
+    };
     chip.ondragstart = event => {
-        event.dataTransfer.setData("text/plain", chip.dataset.class);
+        event.dataTransfer.setData("text/plain", chip.dataset.tool);
         event.dataTransfer.effectAllowed = "copy";
     };
 }
-by("show-coverage").onchange = draw;
-action("add-ue", () => addNode(false));
-action("build", () => {
-    generation++;
-    stop(); run = null; clock = 0;
-    by("editor").hidden = false;
-    by("review").hidden = by("playback").hidden = true;
-    by("map-title").textContent = "Scenario map";
-    by("history").value = "";
-    renderEditor(); draw();
+for (const button of document.querySelectorAll("[data-page]")) {
+    button.onclick = async () => {
+        if (!draft || page === button.dataset.page) return;
+        workspace(button.dataset.page);
+        if (page === "results") {
+            try {
+                const current = by("history").value;
+                await refreshHistory(current);
+                const id = by("history").value || by("history").options[1]?.value;
+                if (id && page === "results") {
+                    by("history").value = id;
+                    await openRun(id);
+                }
+            } catch (error) { report(error); }
+        }
+    };
+}
+for (const id of ["grid", "routes", "show-coverage"]) by(id).onchange = draw;
+action("templates", () => { renderTemplates(); by("template-dialog").showModal(); });
+action("toggle-panel", () => { by("editor").hidden = !by("editor").hidden; });
+action("fit", fit);
+action("plus", () => magnify(1.2));
+action("minus", () => magnify(1 / 1.2));
+action("delete", removeSelected);
+action("undo", () => restore(-1));
+action("redo", () => restore(1));
+by("search").oninput = renderObjects;
+document.querySelector("main").addEventListener("change", () => {
+    if (page !== "results") checkpoint();
 });
+window.addEventListener("keydown", event => {
+    if (!draft || by("logs").open || by("template-dialog").open ||
+        event.target.matches("input:not(#time), select, textarea") || drag || pan) return;
+    const key = event.key.toLowerCase();
+    if (page === "results") {
+        if (by("playback").hidden || event.ctrlKey || event.metaKey || event.altKey) return;
+        const action = {" ": "play", arrowleft: "previous", arrowright: "next", home: "begin", end: "end", f: "fit"}[key];
+        if (action && !(key === " " && event.target.matches("button:not(#play)"))) {
+            event.preventDefault();
+            by(action).click();
+        }
+        return;
+    }
+    if (event.ctrlKey || event.metaKey) {
+        if (key === "z") {
+            event.preventDefault();
+            restore(event.shiftKey ? 1 : -1);
+        }
+        return;
+    }
+    if (page !== "builder") return;
+    if (obstacleKey(event)) return;
+    if (key === "delete") removeSelected();
+    if (key === "f") fit();
+    if (key === "v" || key === "escape") setTool("select");
+    if (key === "escape") { selected = null; renderEditor(); draw(); }
+    if (key === " " && !event.target.matches("button")) { event.preventDefault(); space = true; }
+});
+window.addEventListener("keyup", event => { if (event.key === " ") space = false; });
+window.addEventListener("blur", () => { space = false; });
 action("validate", async () => { await api("/api/validate", draft); by("notice").textContent = "Scenario is valid."; });
 action("run", async () => {
     by("run").disabled = true;
     try {
         const {run_id} = await api("/api/runs", draft);
+        workspace("results");
         await refreshHistory(run_id);
-        await openRun(run_id);
+        if (page === "results") await openRun(run_id);
     } finally { by("run").disabled = false; }
 });
 action("cancel", async () => { await api(`/api/runs/${run.status.run_id}/cancel`, {}); });
 action("show-log", async () => {
     const {log} = await api(`/api/runs/${run.status.run_id}/${by("seed").value}/log`);
     by("log").textContent = log;
-    by("log").hidden = false;
+    by("logs").showModal();
 });
 action("import", () => by("file").click());
 by("file").onchange = async () => {
     try {
         const data = JSON.parse(await by("file").files[0].text());
-        await api("/api/validate", data);
-        const defaults = (await api("/api/reference")).scenario;
-        draft = {...defaults, ...data,
-            traffic: {packet_bytes: 512, interval_ns: Math.min(20000000, data.duration_ns),
-                start_ns: Math.min(100000000, Math.floor(data.duration_ns / 2)),
-                stop_ns: data.duration_ns, ...data.traffic}};
-        draft.ues = draft.ues.map(ue => ({velocity_mps: [0, 0, 0], ...ue}));
-        if (draft.channel.type === "trace") draft.channel = {no_path_floor_db: -300, ...draft.channel};
-        const parameters = {constant: "constant_w", rician: "k_db"};
-        const key = parameters[draft.interference.model];
-        if (key && draft.interference[key] == null) draft.interference[key] = interferenceDefaults[key];
-        renderEditor(); draw();
+        draft = await api("/api/resolve", data);
+        if (draft.channel.type === "trace") Object.assign(draft.channel, data.channel);
+        selected = draft.cells[0];
+        by("search").value = "";
+        checkpoint(); workspace("builder");
     } catch (error) { report(error); }
     finally { by("file").value = ""; }
 };
+function download(filename, contents, type) {
+    const url = URL.createObjectURL(new Blob([contents], {type}));
+    const link = document.createElement("a");
+    link.href = url; link.download = filename; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 action("export", async () => {
     await api("/api/validate", draft);
-    const url = URL.createObjectURL(new Blob([JSON.stringify(draft, null, 2) + "\n"], {type: "application/json"}));
-    const link = document.createElement("a");
-    link.href = url; link.download = "scenario.json"; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    download("scenario.json", JSON.stringify(draft, null, 2) + "\n", "application/json");
 });
-by("history").onchange = () => { if (by("history").value) openRun(by("history").value).catch(report); };
+by("history").onchange = () => {
+    if (by("history").value) openRun(by("history").value).catch(report);
+    else workspace("results");
+};
 by("seed").onchange = () => { if (run.status.state === "succeeded") readSeed().catch(report); };
-by("series").onchange = chooseSeries;
-by("time").oninput = () => showClock(Number(by("time").value));
+by("time").oninput = () => seek(Number(by("time").value));
+action("begin", () => seek(0));
+action("end", () => seek(Number(by("time").max)));
+action("previous", () => stepSample(-1));
+action("next", () => stepSample(1));
+action("add-chart", () => addChart());
+by("device").onchange = selectDevice;
+by("overlay").onchange = showOverlay;
 action("play", () => {
     if (playing) { stop(); return; }
     if (clock >= run.scenario.duration_ns / 1e9) showClock(0);
     last = 0; playing = true; by("play").textContent = "Pause";
     requestAnimationFrame(tick);
 });
-window.addEventListener("resize", draw);
+new ResizeObserver(draw).observe(map);
 start().catch(report);

@@ -6,10 +6,11 @@ import time
 import unittest
 from pathlib import Path
 
+from netsim.coverage import coverage
 from netsim.native_input import write_native_trace
 from netsim.runner import Runner, TERMINAL
-from netsim.scenario import digest, resolve
-from netsim.trace import generate
+from netsim.scenario import METRICS, digest, resolve
+from netsim.trace import generate, route_hash
 
 
 class Pipeline(unittest.TestCase):
@@ -20,11 +21,15 @@ class Pipeline(unittest.TestCase):
         self.scenario = json.loads(Path("scenarios/reference.json").read_text())
 
     def test_trace_covers_each_pair_and_reciprocity(self):
-        source = generate(resolve(self.scenario), self.root, 700_000_000)
+        builtin = resolve(self.scenario)
+        self.assertEqual(set(builtin["metrics"]), set(METRICS) - {"received_power"})
+        self.assertEqual(resolve(dict(self.scenario, metrics=[]))["metrics"], [])
+        source = generate(builtin, self.root, 700_000_000)
         manifest = self.root / "manifest.json"
         self.scenario["channel"] = {"type": "trace", "csv": str(source),
                                     "manifest": str(manifest)}
         scenario = resolve(self.scenario)
+        self.assertEqual(scenario["metrics"], list(METRICS))
         table = self.root / "native.csv"
         write_native_trace(self.root, scenario, table)
         rows = table.read_text().splitlines()
@@ -41,6 +46,21 @@ class Pipeline(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             resolve(self.scenario)
 
+    def test_automatic_channel_defaults_and_obstacle_hash(self):
+        resolved = resolve(self.scenario)
+        self.assertEqual(resolved["channel"], {"type": "builtin"})
+        changed = dict(resolved, obstacles=[{"id": "wall"}])
+        self.assertNotEqual(route_hash(resolved), route_hash(changed))
+        self.scenario["channel"] = {"type": "friis"}
+        automatic = resolve(self.scenario)
+        self.assertEqual(automatic["channel"]["interval_ns"], 100_000_000)
+        self.assertIn("received_power", automatic["metrics"])
+        self.scenario["channel"] = {"type": "obstacle"}
+        self.assertEqual(resolve(self.scenario)["channel"]["type"], "obstacle")
+        self.scenario["channel"] = {"type": "friis", "csv": "gain.csv"}
+        with self.assertRaises(ValueError):
+            resolve(self.scenario)
+
     def fake(self, name, body):
         program = self.root / name
         program.write_text(f"#!{sys.executable}\nfrom pathlib import Path\n" + body)
@@ -48,6 +68,7 @@ class Pipeline(unittest.TestCase):
         return str(program)
 
     def test_run_results_retry_and_cancel(self):
+        self.scenario["metrics"] = ["packets_sent", "packets_received", "packet_delay"]
         simulator = self.fake("simulator", 'Path("native.sca").write_text("scalar evidence")\n')
         export = self.fake("exporter", """
 Path("raw.csv").write_text(
@@ -95,6 +116,82 @@ Path("raw.csv").write_text(
             runner.cancel(active)
             self.assertEqual(finish(active)["state"], "cancelled")
             self.assertEqual(finish(queued)["state"], "cancelled")
+
+    def test_obstacle_power_matches_map_and_rejects_stale_trace(self):
+        scenario = resolve(json.loads(Path("scenarios/obstacle-demo.json").read_text()))
+        source = generate(scenario, self.root, scenario["channel"]["interval_ns"])
+        with source.open() as stream:
+            first = next(csv.DictReader(stream))
+        point = coverage(dict(carrier=scenario["carrier"], cells=scenario["cells"],
+                              obstacles=scenario["obstacles"], point_m=scenario["ues"][0]["position_m"]))
+        self.assertAlmostEqual(float(first["gain_db"]) + scenario["cells"][0]["tx_power_dbm"],
+                               point["power"])
+        scenario["channel"] = dict(type="trace", csv=str(source), manifest=str(self.root / "manifest.json"))
+        resolve(scenario)
+        scenario["obstacles"][0]["absorption"] = .25
+        with self.assertRaises(ValueError):
+            resolve(scenario)
+
+    def test_automatic_trace_is_hashed_and_retried(self):
+        simulator = self.fake("trace-simulator", '''
+import os
+from pathlib import Path
+Path("native.sca").write_text("scalar evidence")
+Path(os.environ["NETWORK_SIM_RADIO"]).write_text("0,gnb[0],ue[0],-30,sinr\\n")
+''')
+        exporter = self.fake("trace-exporter", '''
+Path("raw.csv").write_text("type,module,name,value,vectime,vecvalue\\n")
+''')
+        build = self.root / "trace-build.json"
+        build.write_text(json.dumps({
+            "opp_run": simulator, "scavetool": exporter, "library_paths": [],
+            "ned_paths": [], "libraries": [], "trace_channel": True,
+            "interference_models": True,
+        }))
+        self.scenario["channel"] = {"type": "friis", "interval_ns": 1_000_000_000}
+        with Runner(self.root / "trace-runs", build, workers=1, timeout_s=2) as runner:
+            run_id = runner.submit(self.scenario)
+            deadline = time.monotonic() + 5
+            while runner.status(run_id)["state"] not in TERMINAL:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+            run = runner.root / run_id
+            self.assertEqual(runner.status(run_id)["state"], "succeeded")
+            stored = json.loads((run / "scenario.json").read_text())
+            self.assertEqual(stored["channel"]["type"], "friis")
+            self.assertEqual(resolve(stored), stored)
+            trace = run / "inputs/propagation/gain.csv"
+            self.assertTrue(trace.is_file())
+            self.assertEqual(json.loads((run / "inputs.json").read_text())["inputs"][
+                "inputs/propagation/gain.csv"], digest(trace))
+            retry_id = runner.retry(run_id)
+            while runner.status(retry_id)["state"] not in TERMINAL:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+            self.assertEqual(digest(runner.root / retry_id / "inputs/propagation/gain.csv"), digest(trace))
+            self.assertEqual(runner.status(retry_id)["state"], "succeeded")
+
+    def test_obstacle_trace_marks_transmitted_path_as_detected(self):
+        self.scenario["obstacles"] = [{
+            "shape": "wall", "points_m": [[25, 25], [25, 45]],
+            "height_m": 4, "reflectivity": 0, "absorption": .5,
+        }]
+        self.scenario["channel"] = {
+            "type": "obstacle", "interval_ns": 1_000_000_000,
+            "depth": 0, "transmission": True,
+        }
+        scenario = resolve(self.scenario)
+        source = generate(scenario, self.root, 1_000_000_000)
+        with source.open(newline="") as stream:
+            self.assertEqual(next(csv.DictReader(stream))["link_status"], "ok")
+        blocked = resolve({
+            **self.scenario,
+            "channel": {"type": "obstacle", "interval_ns": 1_000_000_000,
+                        "depth": 0, "transmission": False},
+        })
+        source = generate(blocked, self.root / "blocked", 1_000_000_000)
+        with source.open(newline="") as stream:
+            self.assertEqual(next(csv.DictReader(stream))["link_status"], "no_path")
 
     def test_interference_selection_and_metrics(self):
         self.assertEqual(resolve(self.scenario)["interference"], {"model": "native"})

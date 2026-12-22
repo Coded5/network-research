@@ -12,7 +12,10 @@ GAIN = "10log10(power_gain_at_isotropic_antenna_reference_planes)"
 
 
 def trajectory(s):
-    return {key: s[key] for key in ("duration_ns", "cells", "ues", "carrier")}
+    result = {key: s[key] for key in ("duration_ns", "cells", "ues", "carrier")}
+    if s.get("obstacles"):
+        result["obstacles"] = s["obstacles"]
+    return result
 
 
 def route_hash(s):
@@ -66,16 +69,48 @@ def check_trace(s):
     channel.update(csv=str(path), manifest=str(manifest_path))
 
 
-def generate(s, output, interval_ns, scene_path=None, *, seed=17, depth=2,
-             samples=100000, reflection=False, transmission=False, diffuse=False,
+def generate(s, output, interval_ns, scene_path=None, *, seed=17, depth=None,
+             samples=100000, reflection=False, transmission=None, diffuse=False,
              diffraction=False):
-    """Write an analytical LOS fixture or a Sionna RT trace for a Mitsuba scene."""
+    """Generate a gain trace for the selected channel, or an explicit Mitsuba scene."""
     if interval_ns <= 0:
         raise ValueError("Sample interval must be positive")
-    if scene_path is None and any((reflection, transmission, diffuse, diffraction)):
-        raise ValueError("Material effects require a scene")
     carrier = s["carrier"]
     frequency = carrier["frequency_hz"]
+    channel = s["channel"]
+    kind = "sionna" if scene_path else channel["type"]
+    if kind in ("builtin", "trace"):
+        kind = "obstacle" if s.get("obstacles") else "friis"
+    if depth is None:
+        depth = channel.get("depth", 2)
+    if transmission is None:
+        transmission = channel.get("transmission", False)
+    resolution = channel.get("resolution", 24)
+    if kind != "sionna" and (diffuse or diffraction):
+        raise ValueError("Diffuse reflection and diffraction require Sionna RT")
+    if kind == "friis" and (reflection or (transmission and channel["type"] == "builtin")):
+        raise ValueError("Material effects require a scene or obstacles")
+    if kind == "obstacle" and depth not in (0, 1, 2):
+        raise ValueError("Obstacle reflection depth must be between 0 and 2")
+    obstacle_model = None
+    if kind == "obstacle":
+        from .obstacles import Propagation
+        obstacle_model = Propagation(s["obstacles"], frequency, depth=depth,
+                                     resolution=resolution, transmission=transmission,
+                                     absorption=True)
+    if kind == "sionna" and not scene_path:
+        from .obstacle_scene import scene_file
+        with scene_file(s) as generated_scene:
+            return generate(s, output, interval_ns, generated_scene, seed=seed, depth=depth,
+                            samples=samples, reflection=depth > 0, transmission=transmission,
+                            diffuse=diffuse, diffraction=diffraction)
+    if obstacle_model:
+        face_count = len(obstacle_model.faces)
+        work = ((s["duration_ns"] + interval_ns - 1) // interval_ns + 1)
+        work *= len(s["cells"]) * len(s["ues"])
+        work *= max(len(s["obstacles"]), sum(face_count ** level for level in range(1, depth + 1)))
+        if work > 10_000_000:
+            raise ValueError("Obstacle propagation exceeds 10,000,000 reflected-path checks")
     settings = dict(seed=seed, max_depth=depth, samples_per_src=samples,
                     specular_reflection=reflection, refraction=transmission,
                     diffuse_reflection=diffuse, diffraction=diffraction, los=True)
@@ -83,9 +118,12 @@ def generate(s, output, interval_ns, scene_path=None, *, seed=17, depth=2,
                     interval_ns=interval_ns, direction="downlink", uplink="reciprocal",
                     gain_definition=GAIN, trajectory_sha256=route_hash(s))
     if scene_path:
-        import numpy as np
-        from importlib.metadata import version
-        from sionna.rt import PathSolver, PlanarArray, Receiver, Transmitter, load_scene
+        try:
+            import numpy as np
+            from importlib.metadata import version
+            from sionna.rt import PathSolver, PlanarArray, Receiver, Transmitter, load_scene
+        except ImportError as error:
+            raise ValueError("Install Sionna RT with make propagation before using this model") from error
 
         scene = load_scene(str(scene_path))
         scene.frequency = frequency
@@ -128,17 +166,26 @@ def generate(s, output, interval_ns, scene_path=None, *, seed=17, depth=2,
                         detected = (delays[ui, ci, :] >= 0).any()
                         if detected and (not math.isfinite(power) or power <= 0):
                             raise ValueError("Detected path has invalid effective power")
+                    elif obstacle_model:
+                        result = obstacle_model.link(cell["position_m"], positions[ui])
+                        power = result["gain"]
+                        detected = math.isfinite(power) and power > 0
                     else:
                         distance = math.dist(cell["position_m"], positions[ui])
                         if distance == 0:
                             raise ValueError("Friis requires nonzero link distance")
                         power = (299792458 / (4 * math.pi * frequency * distance)) ** 2
                         detected = True
+                    if detected and channel["type"] in ("friis", "obstacle", "sionna"):
+                        power *= 10 ** (cell.get("antenna_gain_dbi", 0) / 10)
                     writer.writerow([time, cell["id"], ue["id"], carrier["id"],
                                      10 * math.log10(power) if detected else "",
                                      "ok" if detected else "no_path"])
     if not scene_path:
-        manifest.update(provider="friis", scene_sha256=None, averaging="free-space power gain")
+        manifest.update(provider=kind, scene_sha256=None,
+                        averaging="obstacle model" if obstacle_model else "free-space power gain")
+        if obstacle_model:
+            manifest["solver"] = dict(depth=depth, resolution=resolution, transmission=transmission)
     manifest["csv_sha256"] = digest(path)
     (output / "manifest.json").write_text(canonical(manifest))
     return path

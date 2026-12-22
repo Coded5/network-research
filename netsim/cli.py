@@ -50,9 +50,9 @@ def main():
     trace = sub.choices["trace"]
     trace.add_argument("output", type=Path)
     trace.add_argument("--scene", type=Path)
-    trace.add_argument("--interval-ns", type=int, default=100_000_000)
+    trace.add_argument("--interval-ns", type=int)
     trace.add_argument("--seed", type=int, default=17)
-    trace.add_argument("--depth", type=int, default=2)
+    trace.add_argument("--depth", type=int)
     trace.add_argument("--samples", type=int, default=100000)
     for effect in ("reflection", "transmission", "diffuse", "diffraction"):
         trace.add_argument(f"--{effect}", action="store_true")
@@ -86,10 +86,13 @@ def main():
             return 0
         if args.command == "trace":
             s = load(args.scenario)
-            s["channel"] = {"type": "builtin"}
-            path = generate(resolve(s), args.output, args.interval_ns, args.scene,
+            if s.get("channel", {}).get("type") == "trace":
+                del s["channel"]
+            scenario = resolve(s)
+            interval = args.interval_ns if args.interval_ns is not None else scenario["channel"].get("interval_ns", 100_000_000)
+            path = generate(scenario, args.output, interval, args.scene,
                             seed=args.seed, depth=args.depth, samples=args.samples,
-                            reflection=args.reflection, transmission=args.transmission,
+                            reflection=args.reflection, transmission=args.transmission or None,
                             diffuse=args.diffuse, diffraction=args.diffraction)
             print(path)
             return 0

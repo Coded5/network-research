@@ -5,43 +5,133 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Network Simulation</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/obstacles.css">
+<script src="/playback.js" defer></script>
+<script src="/coverage.js" defer></script>
+<script src="/obstacles.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
-<header><h1>Network Simulation</h1><button id="build">Scenario builder</button><select id="history" aria-label="Run history"><option value="">Run history</option></select></header>
-<main>
-<section class="stage" aria-label="Network map">
-<div class="bar"><h2 id="map-title">Scenario map</h2><span class="legend">▲ Macro &nbsp; ■ Micro &nbsp; ◆ Pico &nbsp; ◉ Femto &nbsp; ● UE &nbsp; ┄ Route</span><label class="inline-toggle"><input id="show-coverage" type="checkbox" checked> Coverage</label></div>
-<canvas id="map" aria-label="XY topology preview. Use the inspector to edit positions with the keyboard."></canvas>
-<p id="interference-map-note" hidden>Pink rings mark positive interference in each UE’s latest recorded reception sample at or before replay time. Labels show total interference power per RB. Select interference_power in Series to inspect its sample times.</p>
-<div id="playback" hidden><button id="play">Play</button><label>Simulation time <input id="time" type="range" min="0" value="0"></label><output id="clock"></output><label>Speed <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>×</label></div>
-</section>
-<aside>
-<section id="editor">
-<h2>Inspector</h2>
-<div id="palette" class="palette" aria-label="Drag or click to add cell towers">
-<button class="tower-chip" data-class="macro" draggable="true" title="Drag onto map or click to add a Macro gNB">▲ Macro</button>
-<button class="tower-chip" data-class="micro" draggable="true" title="Drag onto map or click to add a Micro gNB">■ Micro</button>
-<button class="tower-chip" data-class="pico" draggable="true" title="Drag onto map or click to add a Pico gNB">◆ Pico</button>
-<button class="tower-chip" data-class="femto" draggable="true" title="Drag onto map or click to add a Femto gNB">◉ Femto</button>
-<button id="add-ue">+ UE</button>
+<header>
+<h1 data-icon="radio">NetSim</h1>
+<nav aria-label="Workspace">
+<button data-page="builder" data-icon="layers" aria-current="page">Scenario builder</button>
+<button data-page="settings" data-icon="settings">Simulation settings</button>
+<button data-page="traffic" data-icon="traffic">Traffic</button>
+<button data-page="results" data-icon="chart">Results</button>
+</nav>
+<div class="actions" id="launch"><button id="validate" data-icon="check">Validate</button><button id="run" class="primary" data-icon="play">Run simulation</button></div>
+</header>
+<div class="bar" id="commands">
+<button id="import" data-icon="import">Import JSON</button><input type="file" id="file" accept=".json,application/json" hidden>
+<button id="export" data-icon="export">Export JSON</button>
+<div class="actions divided"><button id="undo" data-icon="undo" title="Undo (Ctrl+Z)" disabled></button><button id="redo" data-icon="redo" title="Redo (Ctrl+Shift+Z)" disabled></button></div>
+<button id="templates" class="divided" data-icon="layout">Topology templates</button>
+<button id="toggle-panel" data-icon="panel" title="Toggle inspector"></button>
 </div>
-<div id="fields"></div>
-<div class="actions"><button id="import">Import JSON</button><input type="file" id="file" accept=".json,application/json" hidden><button id="export">Export JSON</button><button id="validate">Validate</button><button id="run" class="primary">Run simulation</button></div>
-</section>
-<section id="review" hidden>
-<h2>Run results</h2>
-<p id="state" role="status"></p>
+<div id="run-bar" class="bar" hidden>
+<label>Run <select id="history" aria-label="Run history"><option value="">Run history</option></select></label>
+<div id="result" class="actions" hidden>
 <label>Seed <select id="seed"></select></label>
-<div class="actions"><button id="cancel" hidden>Cancel run</button><button id="show-log">Load simulation log</button></div>
-<div id="summary"></div>
-<label>Series <select id="series"></select></label>
-<canvas id="chart" aria-label="Metric samples over simulation time"></canvas>
-<output id="sample"></output>
-<pre id="log" hidden></pre>
+<span id="state" role="status"></span>
+<button id="cancel" hidden>Cancel run</button>
+<button id="show-log">Simulation log</button>
+<button id="export-csv" data-icon="export" hidden>Export CSV</button>
+</div>
+<span id="empty">Select a run or run a scenario to see results.</span>
+</div>
+<section id="totals" aria-label="Whole run summary" hidden></section>
+<main>
+<div id="palette" aria-label="Map tools">
+<button data-tool="select" data-icon="select" aria-pressed="true" title="Select or move (V)">Select</button>
+<button data-tool="pan" data-icon="pan" title="Pan (Space + drag)">Pan</button>
+<hr>
+<button data-tool="macro" data-icon="macro" draggable="true">Macro</button>
+<button data-tool="micro" data-icon="micro" draggable="true">Micro</button>
+<button data-tool="pico" data-icon="pico" draggable="true">Pico</button>
+<button data-tool="femto" data-icon="femto" draggable="true">Femto</button>
+<button data-tool="ue" data-icon="ue" draggable="true" title="Add user equipment">UE</button>
+<div id="obstacle-tools"></div>
+<hr>
+<button id="delete" data-icon="trash" title="Delete selected object (Delete)">Delete</button>
+</div>
+<section id="stage" aria-label="Network map">
+<div class="viewport">
+<canvas id="map" aria-label="XY topology preview. Use the inspector to edit positions with the keyboard."></canvas>
+<div class="floating layers"><label><input id="grid" type="checkbox" checked>Grid</label><label><input id="routes" type="checkbox" checked>Routes</label><label><input id="heatmap" type="checkbox" checked>Heatmap</label><button id="map-options" data-icon="settings" popovertarget="heat-controls" title="Heatmap and ray settings"></button></div>
+<section id="heat-controls" popover>
+<h2>Coverage estimate</h2>
+<p>Friis + obstacle rays, not recorded samples. SINR and interference assume all cells transmit across the full band.</p>
+<label>Measurement <select id="heat-mode">
+<option value="power">Received power</option><option value="cell">Strongest cell regions</option><option value="path_loss">Path loss</option>
+<option value="interference">Interference</option><option value="sinr">SINR</option><option value="los">Line of sight</option>
+<option value="reflected">Reflected power</option><option value="difference">Change vs free space</option>
+</select></label>
+<label>Transmitter <select id="heat-source"></select></label>
+<label>Receiver height (m) <input type="number" id="heat-height" min="0" step=".1" value="1.5"></label>
+<label>Grid spacing <select id="heat-step">
+<option value="10">Draft · 10 m</option><option value="5">Low · 5 m</option><option value="2" selected>Medium · 2 m</option><option value="1">High · 1 m</option><option value=".5">Ultra · 0.5 m</option><option value="custom">Custom</option>
+</select></label>
+<label hidden id="custom-spacing">Spacing (m) <input type="number" min=".1" step=".1" value="2" id="heat-spacing"></label>
+<label>Opacity <input type="range" id="heat-opacity" min="0" max="100" value="65"></label>
+<label>Automatic range <input type="checkbox" id="auto-range" checked></label>
+<div id="limits" hidden><label>Minimum <input id="heat-min" type="number" value="-120"></label><label>Maximum <input id="heat-max" type="number" value="-40"></label></div>
+<label>Include reflections <input id="heat-reflections" type="checkbox" checked></label>
+<label>Include absorption <input id="heat-absorption" type="checkbox" checked></label>
+<label>Contours <input id="contours" type="checkbox"></label>
+<label>Cell boundaries <input id="boundaries" type="checkbox"></label>
+<label>Show obstacles <input id="show-obstacles" type="checkbox" checked></label>
+<label>Nominal cell radii <input id="show-coverage" type="checkbox"></label>
+<label>Paths to selected UE <input id="show-rays" type="checkbox"></label>
+<p id="ray-key" hidden>Green: direct · blue: reflected · orange: transmitted · red: blocked. Select one UE on the map.</p>
+<button id="recalculate">Recalculate coverage</button>
 </section>
-<p id="notice" role="status"></p>
+<div id="heat-key" hidden></div>
+<output id="probe" hidden></output>
+<div id="path-details" hidden></div>
+<div class="floating zoom"><button id="minus" data-icon="minus" title="Zoom out"></button><output id="zoom"></output><button id="plus" data-icon="plus" title="Zoom in"></button><button id="fit" class="divided" data-icon="fit" title="Fit scenario (F)"></button></div>
+<div class="legend" id="map-legend"><span>Cell</span><span>UE</span><span>Route</span></div>
+<label class="floating" id="overlay-control" hidden>Overlay <select id="overlay"></select></label>
+<div id="scale" hidden></div>
+</div>
+</section>
+<aside id="editor">
+<h2 data-icon="settings">Properties</h2>
+<div id="fields"></div>
+<h2 data-icon="layers">Objects</h2>
+<input type="search" id="search" placeholder="Search objects…" aria-label="Search objects">
+<div id="objects"></div>
+</aside>
+<section id="settings" class="workspace" hidden></section>
+<section id="traffic" class="workspace" hidden></section>
+<aside id="review" hidden>
+<h2 data-icon="ue">UE inspector</h2>
+<label>Device <select id="device"></select></label>
+<div id="inspection"></div>
+<div id="summary"></div>
 </aside>
 </main>
+<section id="playback" hidden>
+<div id="transport">
+<button id="begin" data-icon="begin" title="Start (Home)"></button>
+<button id="previous" data-icon="previous" title="Previous sample (Left)"></button>
+<button id="play" class="primary" title="Play or pause (Space)">Play</button>
+<button id="next" data-icon="next" title="Next sample (Right)"></button>
+<button id="end" data-icon="end" title="End (End)"></button>
+<input id="time" aria-label="Simulation time" type="range" min="0" value="0" step="any">
+<output id="clock"></output>
+<select id="speed" aria-label="Playback speed"><option value=".1">0.1×</option><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select>
+</div>
+<div id="plots">
+<div class="actions"><h2 data-icon="chart">Measurements</h2><button id="add-chart" data-icon="plus">Add chart</button></div>
+<div id="charts"></div>
+</div>
+</section>
+<dialog id="logs"><form method="dialog"><h2>Simulation log</h2><button data-icon="close" title="Close"></button></form><pre id="log"></pre></dialog>
+<footer><span id="counts"></span><output id="cursor"></output><span id="hint"></span><span id="notice" role="status"></span></footer>
+<dialog id="template-dialog">
+<form method="dialog"><h2>Topology templates</h2><button data-icon="close" title="Close"></button></form>
+<div id="template-fields"></div><p id="template-error" role="alert"></p>
+</dialog>
 </body>
 </html>
