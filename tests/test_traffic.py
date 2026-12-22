@@ -81,6 +81,56 @@ class Traffic(unittest.TestCase):
         self.assertEqual(rows[:3], [("ue0", "packets_sent", "downlink", "2"), ("ue0", "packets_sent", "uplink", "1"),
                                     ("ue0", "packets_received", "uplink", "1")])
 
+    def test_groups_can_name_their_ues(self):
+        s = self.groups({}, {}, {})
+        a, b = s["traffic_groups"][0], s["traffic_groups"][1]
+        raw = json.loads(json.dumps(self.template))
+        groups = [dict(raw["traffic_groups"][0], name="a", ue_count=2, ue_ids=["ue2", "ue0"], direction="uplink"),
+                  dict(raw["traffic_groups"][1], name="b", ue_count=1, ue_ids=["ue1"])]
+        raw["traffic_groups"] = groups
+        flows = expand(resolve(raw))
+        self.assertEqual([(f["name"], f["ue_id"], f["ue_index"], f["direction"]) for f in flows],
+                         [("a", "ue2", 2, "uplink"), ("a", "ue0", 0, "uplink"), ("b", "ue1", 1, "downlink")])
+        self.assertIn("*.ue[2].app[0].typename = \"UdpBasicApp\"", ini(resolve(raw), 17))
+        for change in (lambda g: g[1].update(ue_ids=["ue2"]),         # claimed twice
+                       lambda g: g[1].update(ue_ids=["nobody"]),      # unknown UE
+                       lambda g: g[0].update(ue_count=3),             # count mismatch
+                       lambda g: g[1].pop("ue_ids"),                  # mixed naming
+                       lambda g: g[0].update(ue_ids=["ue2", "ue2"]),  # repeated
+                       ):
+            bad = json.loads(json.dumps(raw))
+            change(bad["traffic_groups"])
+            with self.assertRaises(ValueError):
+                resolve(bad)
+        # Named groups may leave UEs without traffic. Their apps are simply not created.
+        idle = json.loads(json.dumps(raw))
+        idle["traffic_groups"][0].update(ue_count=1, ue_ids=["ue2"])
+        self.assertEqual([f["ue_id"] for f in expand(resolve(idle))], ["ue2", "ue1"])
+        self.assertNotIn("*.ue[0].numApps", ini(resolve(idle), 17))
+        # Positional groups still have to cover every UE.
+        short = json.loads(json.dumps(raw))
+        for group in short["traffic_groups"]:
+            del group["ue_ids"]
+        short["traffic_groups"][0]["ue_count"] = 1
+        with self.assertRaises(ValueError):
+            resolve(short)
+
+    def test_packet_size_distributions(self):
+        uniform = {"distribution": "uniform", "min_bytes": 200, "max_bytes": 2000}
+        normal = {"distribution": "normal", "stddev_bytes": 105, "min_bytes": 500, "max_bytes": 1500}
+        s = self.groups({"payload_bytes": 1100, "size": uniform}, {"payload_bytes": 1000, "size": normal}, {})
+        lines = ini(s, 17).splitlines()
+        self.assertIn("*.server.app[0].messageLength = intuniform(200, 2000) * 1B", lines)
+        self.assertIn("*.server.app[1].messageLength = max(500, min(1500, int(normal(1000, 105) + 0.5))) * 1B", lines)
+        self.assertIn("*.server.app[2].messageLength = 1000B", lines)
+        for bad in ({"distribution": "pareto"}, dict(uniform, stddev_bytes=1), dict(normal, stddev_bytes=0),
+                    dict(uniform, min_bytes=1200), dict(uniform, max_bytes=100), {"distribution": "normal"},
+                    dict(uniform, max_bytes=70000)):
+            raw = json.loads(json.dumps(self.template))
+            raw["traffic_groups"][0] |= {"payload_bytes": 1100, "size": bad}
+            with self.assertRaises(ValueError, msg=bad):
+                resolve(raw)
+
     def test_only_the_vectors_that_are_read_are_recorded(self):
         lines = ini(self.groups({}), 17).splitlines()
         self.assertEqual(lines.count("**.vector-recording = false"), 1)

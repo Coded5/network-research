@@ -275,3 +275,23 @@ pre { white-space: pre-wrap; overflow: auto; max-height: 20rem; overflow-wrap: a
     .layers { top: 10px; right: 10px }
     #launch svg { display: none }
 }
+
+/* Traffic page: group colours, UE picker */
+#traffic { --g0: #79b6ff; --g1: #ffb865; --g2: #5edbca; --g3: #f593aa; --g4: #c9a6ff; --g5: #d7e07a }
+#traffic [data-g="0"] { --c: var(--g0) } #traffic [data-g="1"] { --c: var(--g1) } #traffic [data-g="2"] { --c: var(--g2) }
+#traffic [data-g="3"] { --c: var(--g3) } #traffic [data-g="4"] { --c: var(--g4) } #traffic [data-g="5"] { --c: var(--g5) }
+#traffic td button[data-g] { border-left: 4px solid var(--c); padding-left: 8px; border-radius: 0 }
+.ue-picker { grid-column: 1 / -1; margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px }
+.ue-picker h4 { margin: 6px 0 }
+.ue-picker p { max-height: none !important }
+.ue-picker input[type=search] { width: 220px; margin-right: 10px }
+.chips { --c: #8b95a5; display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; max-height: 220px; overflow: auto }
+.chips button { padding: 3px 9px; border: 1px solid var(--c); border-radius: 12px; background: none; color: var(--c); font-size: 12px; cursor: pointer }
+.chips button[aria-pressed=true] { background: var(--c); color: #15191f; font-weight: 600 }
+.ue-picker h5 { margin: 12px 0 0; font-size: 13px; color: var(--muted) }
+.chip-actions { display: inline-flex; gap: 8px; vertical-align: middle }
+.chip-actions button { padding: 3px 10px; font-size: 12px }
+.chips .none { color: var(--muted); font-size: 12px }
+.chips { margin: 6px 0 }
+.chips button[aria-pressed=false] { opacity: .85 }
+.ue-picker + button, .ue-picker ~ button { margin-top: 14px }

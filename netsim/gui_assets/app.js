@@ -159,30 +159,58 @@ function field(parent, title, object, key, choices, redraw = draw, scale = 1) {
     }
     return input;
 }
-// Groups claim UEs in list order.
-const groupOf = (groups, index) => groups.find(group => (index -= group.ue_count) < 0);
+// Traffic groups name their UEs in ue_ids once the traffic page has been used. Older scenarios have groups
+// that claim UEs in list order, which membership() turns into the same lists.
+function membership(groups, ues) {
+    if (groups.every(group => group.ue_ids)) return groups.map(group => group.ue_ids);
+    let first = 0;
+    return groups.map(group => ues.slice(first, first += group.ue_count).map(ue => ue.id));
+}
+function nameMembers(groups, ues) {
+    membership(groups, ues).forEach((ids, i) => { groups[i].ue_ids = [...ids]; groups[i].ue_count = ids.length; });
+}
+function groupLookup(groups, ues) {
+    const lookup = new Map();
+    membership(groups, ues).forEach((ids, i) => ids.forEach(id => lookup.set(id, groups[i])));
+    return lookup;
+}
+// Move UEs into target. Groups left without UEs are removed.
+function moveUes(groups, ids, target) {
+    const moving = new Set(ids);
+    for (const group of groups) {
+        group.ue_ids = group.ue_ids.filter(id => !moving.has(id));
+        group.ue_count = group.ue_ids.length;
+    }
+    target.ue_ids.push(...ids);
+    target.ue_count = target.ue_ids.length;
+    for (let i = groups.length - 1; i >= 0; i--) if (!groups[i].ue_count) groups.splice(i, 1);
+}
+let ueFilter = "", dropCommit;
+const PROFILE_KEYS = ["direction", "payload_bytes", "arrival", "interval_s", "deadline_s"];
+const SIZE_KINDS = ["fixed", "uniform", "normal"];
+// The preset a group still matches, or "" once it has been edited.
+const profileOf = group => Object.keys(trafficOptions.profiles).find(name =>
+    !group.size && PROFILE_KEYS.every(key => group[key] === trafficOptions.profiles[name][key])) ?? "";
 function renderTraffic(panel) {
     panel.replaceChildren();
     element("h2", "Traffic profiles", panel);
     const refresh = () => { checkpoint(); renderEditor(); };
-    const groups = draft.traffic_groups;
-    if (!groups) {
-        const box = element("fieldset", "", panel);
-        element("legend", "Periodic downlink", box);
-        element("p", "All UEs receive the same UDP traffic. Use groups for different profiles or uplink traffic.", box);
-        field(box, "Payload (bytes)", draft.traffic, "packet_bytes");
-        field(box, "Interval (ms)", draft.traffic, "interval_ns", null, draw, 1e6);
-        field(box, "Start (s)", draft.traffic, "start_ns", null, draw, 1e9);
-        field(box, "Stop (s)", draft.traffic, "stop_ns", null, draw, 1e9);
-        element("button", "Use traffic groups", panel).onclick = () => {
-            const t = draft.traffic;
-            draft.traffic_groups = [{name: "default", ue_count: draft.ues.length, direction: "downlink",
-                payload_bytes: t.packet_bytes, arrival: "poisson", interval_s: t.interval_ns / 1e9,
-                start_s: t.start_ns / 1e9, stop_s: t.stop_ns / 1e9}];
-            refresh();
-        };
-        return;
-    }
+    // Without groups the scenario has one periodic downlink profile for every UE. Edit it as an implicit
+    // group, which joins the scenario only once something changes, so looking never alters the scenario.
+    const implicit = !draft.traffic_groups;
+    const t = draft.traffic;
+    const groups = draft.traffic_groups ?? [{name: "default", ue_count: draft.ues.length, direction: "downlink",
+        payload_bytes: t.packet_bytes, arrival: "periodic", interval_s: t.interval_ns / 1e9,
+        start_s: t.start_ns / 1e9, stop_s: t.stop_ns / 1e9}];
+    let note;
+    const commit = () => { draft.traffic_groups ??= groups; note?.remove(); };
+    // The panel element is reused, so drop the previous render's listeners before adding this one's.
+    dropCommit?.();
+    for (const type of ["input", "change"]) panel.addEventListener(type, commit, {capture: true});
+    dropCommit = () => { for (const type of ["input", "change"]) panel.removeEventListener(type, commit, {capture: true}); };
+    if (implicit) note = element("p", `Every UE (${draft.ues.length}) currently shares this one profile. ` +
+        "Change anything here, or add a group, to turn it into traffic groups. Each UE then starts at a random offset within one interval.", panel);
+    nameMembers(groups, draft.ues);
     activeGroup = Math.min(activeGroup, groups.length - 1);
     const status = element("p", "", panel);
     const table = element("table", "", panel);
@@ -193,74 +221,171 @@ function renderTraffic(panel) {
     const box = element("fieldset", "", panel);
     const group = groups[activeGroup];
     const title = element("legend", group.name, box);
-    const members = element("p", "", box);
+    let typeSelect;
     function summarize() {
         title.textContent = group.name;
         body.replaceChildren();
-        let first = 0;
+        if (typeSelect) typeSelect.value = profileOf(group);
         groups.forEach((item, index) => {
             const row = element("tr", "", body);
             const button = element("button", item.name || "Unnamed", element("td", "", row));
             button.setAttribute("aria-pressed", index === activeGroup);
+            button.dataset.g = index % 6;
             button.onclick = () => { activeGroup = index; renderEditor(); };
             const rate = item.arrival === "full_buffer" ? 8 * draft.carrier.bandwidth_hz :
                 8 * item.payload_bytes / (trafficOptions.interval_arrivals.includes(item.arrival)
                     ? item.interval_s : item.stop_s - item.start_s);
             const load = rate * item.ue_count * (item.direction === "both" ? 2 : 1);
             const offered = Number.isFinite(load) && load > 0 ? `${(load / 1000).toLocaleString()} kbit/s` : "—";
-            for (const text of [item.ue_count, item.direction, item.arrival, `${item.payload_bytes} B`, offered])
+            const size = item.size ? `${item.payload_bytes} B mean` : `${item.payload_bytes} B`;
+            for (const text of [item.ue_count, item.direction, item.arrival, size, offered])
                 element("td", text, row);
-            if (index === activeGroup) {
-                const ids = draft.ues.slice(first, first + item.ue_count).map(ue => ue.id);
-                members.textContent = "UEs: " + (ids.join(", ") || "none");
-            }
-            first += item.ue_count;
         });
-        status.textContent = `${first} of ${draft.ues.length} UEs assigned in scenario order.`;
-        status.classList.toggle("warning", first !== draft.ues.length);
-        if (first !== draft.ues.length) status.append(" Adjust counts to match the number of UEs.");
+        const assigned = groups.reduce((sum, item) => sum + item.ue_count, 0), idle = draft.ues.length - assigned;
+        status.textContent = `${assigned} of ${draft.ues.length} UEs send traffic in ${groups.length} group${groups.length === 1 ? "" : "s"}.` +
+            (idle ? ` ${idle} UE${idle === 1 ? " has" : "s have"} no traffic.` : "");
     }
     summarize();
     field(box, "Name", group, "name", null, summarize);
-    const preset = {name: ""};
-    field(box, "Apply preset", preset, "name", ["", ...Object.keys(trafficOptions.profiles)], () => {
+    const type = {name: profileOf(group)};
+    typeSelect = field(box, "Traffic type", type, "name", ["", ...Object.keys(trafficOptions.profiles)], () => {
+        if (!type.name) return;
         delete group.deadline_s;
-        Object.assign(group, trafficOptions.profiles[preset.name]);
+        delete group.size;
+        Object.assign(group, trafficOptions.profiles[type.name]);
         refresh();
-    }).options[0].text = "Choose a profile";
-    field(box, "Number of UEs", group, "ue_count", null, summarize).min = "1";
+    });
+    typeSelect.options[0].text = "Custom";
     field(box, "Direction", group, "direction", trafficOptions.directions, summarize);
     field(box, "Arrivals", group, "arrival", trafficOptions.arrivals, () => {
         if (trafficOptions.interval_arrivals.includes(group.arrival)) group.interval_s ??= 0.02;
         refresh();
     });
-    field(box, "Payload (bytes)", group, "payload_bytes", null, summarize);
     if (trafficOptions.interval_arrivals.includes(group.arrival))
         field(box, "Mean interval (ms)", group, "interval_s", null, summarize, .001);
+    const kind = {value: group.size?.distribution ?? "fixed"};
+    field(box, "Packet size", kind, "value", SIZE_KINDS, () => {
+        const mean = group.payload_bytes;
+        if (kind.value === "fixed") delete group.size;
+        else group.size = {distribution: kind.value, min_bytes: Math.max(1, Math.round(mean * .5)),
+            max_bytes: Math.min(65507, Math.round(mean * 1.5)),
+            ...(kind.value === "normal" ? {stddev_bytes: Math.max(1, Math.round(mean * .105))} : {})};
+        refresh();
+    });
+    field(box, kind.value === "fixed" ? "Payload (bytes)" : "Mean payload (bytes)", group, "payload_bytes", null, summarize);
+    if (group.size) {
+        field(box, "Smallest packet (bytes)", group.size, "min_bytes", null, summarize);
+        field(box, "Largest packet (bytes)", group.size, "max_bytes", null, summarize);
+        if (group.size.distribution === "normal")
+            field(box, "Standard deviation (bytes)", group.size, "stddev_bytes", null, summarize);
+    }
     field(box, "Start (s)", group, "start_s", null, summarize);
     field(box, "Stop (s)", group, "stop_s", null, summarize);
     const deadline = {value: group.deadline_s};
     const optional = field(box, "Deadline (ms, optional)", deadline, "value", null, () => {
         if (Number.isFinite(deadline.value)) group.deadline_s = deadline.value;
         else delete group.deadline_s;
+        summarize();
     }, .001);
     optional.type = "number";
     optional.required = false;
+
+    const picker = element("div", "", box);
+    picker.className = "ue-picker";
+    const heading = element("h4", "", picker);
+    element("p", "Click a UE to add it to this group or take it out. A UE belongs to at most one group. UEs in no group send no traffic.", picker);
+    const search = element("input", "", picker);
+    search.type = "search";
+    search.placeholder = "Type to filter UEs by ID";
+    search.value = ueFilter;
+    const bar = element("div", "", picker);
+    bar.className = "chip-actions";
+    const addAll = element("button", "", bar), removeAll = element("button", "", bar);
+    const inTitle = element("h5", "", picker), inGrid = element("div", "", picker);
+    const outTitle = element("h5", "", picker), outGrid = element("div", "", picker);
+    inGrid.className = outGrid.className = "chips";
+    const matches = () => draft.ues.filter(ue => ue.id.toLowerCase().includes(search.value.trim().toLowerCase()));
+    // Change membership, then redraw only the picker unless the group list itself changed.
+    const apply = (change, message) => {
+        commit();
+        const before = groups.length;
+        change();
+        if (groups.length !== before) {
+            if (message) by("notice").textContent = message;
+            activeGroup = Math.max(0, groups.indexOf(group));
+            return refresh();
+        }
+        checkpoint(); summarize(); paint();
+    };
+    const add = ids => ids.length && apply(() => moveUes(groups, ids, group),
+        "A group that lost its last UE was removed.");
+    const remove = ids => {
+        if (!ids.length) return;
+        if (ids.length >= group.ue_ids.length) {
+            by("notice").textContent = "A group needs at least one UE. Remove the group instead.";
+            return;
+        }
+        apply(() => {
+            group.ue_ids = group.ue_ids.filter(id => !ids.includes(id));
+            group.ue_count = group.ue_ids.length;
+        });
+    };
+    function paint() {
+        const lookup = groupLookup(groups, draft.ues);
+        const shown = matches();
+        const inside = shown.filter(ue => lookup.get(ue.id) === group);
+        const outside = shown.filter(ue => lookup.get(ue.id) !== group);
+        heading.textContent = `UEs in this group: ${group.ue_count} of ${draft.ues.length}`;
+        inTitle.textContent = `In this group (${inside.length}${search.value ? " shown" : ""})`;
+        outTitle.textContent = `Not in this group (${outside.length}${search.value ? " shown" : ""})`;
+        addAll.textContent = `Add the ${outside.length} listed UEs`;
+        addAll.disabled = !outside.length;
+        addAll.onclick = () => add(outside.map(ue => ue.id));
+        removeAll.textContent = `Remove the ${inside.length} listed UEs`;
+        removeAll.disabled = !inside.length;
+        removeAll.onclick = () => remove(inside.map(ue => ue.id));
+        for (const [grid, list, isIn] of [[inGrid, inside, true], [outGrid, outside, false]]) {
+            grid.replaceChildren();
+            if (!list.length) element("span", search.value ? "No UE matches." : "None.", grid).className = "none";
+            for (const ue of list) {
+                const owner = lookup.get(ue.id);
+                const chip = element("button", ue.id, grid);
+                if (owner) chip.dataset.g = groups.indexOf(owner) % 6;
+                chip.setAttribute("aria-pressed", isIn);
+                chip.title = isIn ? `${ue.id}: click to take it out of ${group.name}`
+                    : `${ue.id}: ${owner ? "now in " + owner.name : "no traffic"}. Click to add it to ${group.name}`;
+                chip.onclick = () => isIn ? remove([ue.id]) : add([ue.id]);
+            }
+        }
+    }
+    search.oninput = () => { ueFilter = search.value; paint(); };
+    search.onkeydown = event => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        const first = [...outGrid.querySelectorAll("button")];
+        if (first.length === 1) first[0].click();
+    };
+    paint();
+
     if (groups.length > 1) element("button", "Remove group", box).onclick = () => {
+        // Its UEs stop sending traffic. Add them to another group from that group's page.
         groups.splice(activeGroup, 1);
-        groups[Math.max(0, activeGroup - 1)].ue_count += group.ue_count;
         refresh();
     };
     element("button", "Add traffic group", panel).onclick = () => {
-        const donor = groups.findLast(group => group.ue_count > 1);
-        if (!donor) {
+        commit();
+        const taken = new Set(groups.flatMap(item => item.ue_ids));
+        const idle = draft.ues.find(ue => !taken.has(ue.id));
+        const donor = groups.findLast(item => item.ue_count > 1);
+        if (!idle && !donor) {
             by("notice").textContent = "Each group needs a UE. Add a UE first.";
             return;
         }
-        donor.ue_count--;
+        const moved = idle ? idle.id : donor.ue_ids.pop();
+        if (!idle) donor.ue_count--;
         let i = 1;
-        while (groups.some(group => group.name === "group" + i)) i++;
-        groups.push({...groups.at(-1), name: "group" + i, ue_count: 1});
+        while (groups.some(item => item.name === "group" + i)) i++;
+        groups.push({...structuredClone(groups.at(-1)), name: "group" + i, ue_count: 1, ue_ids: [moved]});
         activeGroup = groups.length - 1;
         refresh();
     };
@@ -392,6 +517,9 @@ function renderEditor() {
                     draft.x2_links = draft.x2_links.map(pair => pair.map(id => id === old ? node.id : id));
                 }
             }
+            if (!isCell) draft.traffic_groups?.forEach(item => {
+                if (item.ue_ids) item.ue_ids = item.ue_ids.map(id => id === old ? node.id : id);
+            });
             old = node.id;
             renderObjects(); draw();
         };
@@ -481,8 +609,13 @@ function removeSelected() {
         dependents.forEach(ue => ue.serving_cell = replacement);
     }
     if (!isCell && draft.traffic_groups) {
-        const groups = draft.traffic_groups, group = groupOf(groups, list.indexOf(node));
-        if (group && !--group.ue_count) groups.splice(groups.indexOf(group), 1);
+        const groups = draft.traffic_groups;
+        nameMembers(groups, draft.ues);
+        const group = groups.find(item => item.ue_ids.includes(node.id));
+        if (group) {
+            group.ue_ids = group.ue_ids.filter(id => id !== node.id);
+            if (!--group.ue_count) groups.splice(groups.indexOf(group), 1);
+        }
     }
     list.splice(list.indexOf(node), 1);
     if (isCell) {
@@ -817,6 +950,7 @@ function draw() {
         if (zoom > 2) ctx.fillText(cell.id, x + 10, y - 8);
     }
     const devices = scenario.ues.map(ue => xy(position(ue, clock)));
+    const groupByUe = scenario.traffic_groups && groupLookup(scenario.traffic_groups, scenario.ues);
     for (const [index, ue] of scenario.ues.entries()) {
         const [x, y] = devices[index];
         const compact = devices.length >= 20 || devices.some(([a, b], i) =>
@@ -827,7 +961,7 @@ function draw() {
             });
         const color = run ? overlayColor(ue) : "#ffb865";
         if (!compact || (run ? by("device").value === ue.id : page === "builder" && selected === ue)) {
-            const group = scenario.traffic_groups && groupOf(scenario.traffic_groups, index);
+            const group = groupByUe?.get(ue.id);
             marker(ue, x, y, color, "ue", !run && group ? `${ue.id} (${group.name})` : ue.id);
             continue;
         }
@@ -928,7 +1062,11 @@ function addNode(cell, cellClass, [x, y]) {
     if (!cell) Object.assign(node, {velocity_mps: [0, 0, 0], serving_cell: draft.cells[0].id});
     else markCustomTopology();
     list.push(node);
-    if (!cell && draft.traffic_groups) draft.traffic_groups.at(-1).ue_count++;
+    if (!cell && draft.traffic_groups) {
+        const last = draft.traffic_groups.at(-1);
+        last.ue_count++;
+        last.ue_ids?.push(node.id);
+    }
     selected = node;
     by("search").value = "";
     checkpoint(); renderEditor(); draw();

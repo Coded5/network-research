@@ -241,6 +241,25 @@ wall time per UE per simulated second. A 1,000-device run of 11 simulated second
 about 13.5 minutes, so raise `--timeout-s` above its 300 s default for large runs.
 `--seed-workers N` simulates N seeds of one run at the same time (default 1).
 
+Packets have `payload_bytes` bytes by default. Add a `size` object to a traffic group to
+draw each packet's size instead. `payload_bytes` is then the mean, and it must lie between
+the bounds.
+
+| `size.distribution` | Fields | Behavior |
+|---|---|---|
+| `uniform` | `min_bytes`, `max_bytes` | Each size is equally likely between the bounds, inclusive |
+| `normal` | `stddev_bytes`, `min_bytes`, `max_bytes` | Rounded normal around `payload_bytes`, clamped to the bounds. Clamping equals truncation when the bounds are several standard deviations away. |
+
+For example, the TR 38.838 XR frame size is `normal` with a standard deviation of 10.5% of
+the mean and bounds of 50% and 150% of it. Each flow draws sizes from its own random
+stream, so adding a `size` to one group does not change another group's results.
+
+By default groups claim UEs in list order, so `ue_count` alone decides membership and the
+groups must cover every UE. A group can instead name its UEs with `ue_ids`. Then every group
+must have it, a UE may appear in at most one group, and `ue_count` must equal the length of
+the list. UEs in no group send no traffic. The GUI's Traffic page writes `ue_ids` once you
+click a UE chip.
+
 Set `direction` to `downlink`, `uplink` or `both`. With `both`, each UE carries one
 flow each way at the full rate, and results are listed separately.
 

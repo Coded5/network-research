@@ -6,11 +6,43 @@ DIRECTIONS = ("downlink", "uplink", "both")
 # Only periodic and Poisson arrivals use interval_s.
 INTERVAL_ARRIVALS = ("periodic", "poisson")
 ARRIVALS = (*INTERVAL_ARRIVALS, "full_buffer", "uniform", "beta")
+SIZE_DISTRIBUTIONS = ("uniform", "normal")
 PROFILES = {
     "eMBB": dict(direction="downlink", payload_bytes=1400, arrival="poisson", interval_s=.02),
     "URLLC": dict(direction="downlink", payload_bytes=32, arrival="poisson", interval_s=.001, deadline_s=.001),
     "mMTC": dict(direction="uplink", payload_bytes=100, arrival="poisson", interval_s=2),
 }
+
+
+def check_size(group):
+    """Validate the optional per-packet size distribution. payload_bytes is its mean."""
+    from .scenario import integer, number
+    size = group["size"]
+    required = {"distribution", "min_bytes", "max_bytes"}
+    if not isinstance(size, dict) or size.get("distribution") not in SIZE_DISTRIBUTIONS:
+        raise ValueError(f"size.distribution must be one of {SIZE_DISTRIBUTIONS}")
+    extra = {"stddev_bytes"} if size["distribution"] == "normal" else set()
+    if required - size.keys() or size.keys() - (required | extra) or (extra and "stddev_bytes" not in size):
+        raise ValueError(f"Invalid size fields for {size['distribution']}")
+    integer(size["min_bytes"], 1, 65507)
+    integer(size["max_bytes"], size["min_bytes"], 65507)
+    if not size["min_bytes"] <= group["payload_bytes"] <= size["max_bytes"]:
+        raise ValueError("payload_bytes is the mean packet size and must lie within the size bounds")
+    if extra:
+        number(size["stddev_bytes"], 1e-9, 65507)
+
+
+def size_expression(flow):
+    """The OMNeT++ messageLength expression, drawn once per packet from the sender's own random stream."""
+    size = flow.get("size")
+    if size is None:
+        return f"{flow['payload_bytes']}B"
+    low, high = size["min_bytes"], size["max_bytes"]
+    if size["distribution"] == "uniform":
+        return f"intuniform({low}, {high}) * 1B"
+    # Clamping equals truncation when the bounds are several standard deviations from the mean.
+    mean, deviation = flow["payload_bytes"], size["stddev_bytes"]
+    return f"max({low}, min({high}, int(normal({mean}, {deviation}) + 0.5))) * 1B"
 
 
 def expand(s):
@@ -26,10 +58,16 @@ def expand(s):
         raise ValueError("traffic_groups must be a nonempty list")
     flows, names, ue_index = [], set(), 0
     from .scenario import identifier, integer, number
+    # Groups either all name their UEs or all claim them in list order.
+    named = ["ue_ids" in group for group in groups if isinstance(group, dict)]
+    if any(named) and not all(named):
+        raise ValueError("Either every traffic group or none must list ue_ids")
+    position = {ue["id"]: i for i, ue in enumerate(s["ues"])}
+    claimed = set()
     for group in groups:
         required = {"name", "ue_count", "direction", "payload_bytes", "arrival", "start_s", "stop_s"}
         if (not isinstance(group, dict) or required - group.keys()
-                or group.keys() - (required | {"interval_s", "deadline_s"})):
+                or group.keys() - (required | {"interval_s", "deadline_s", "size", "ue_ids"})):
             raise ValueError("Invalid traffic group fields")
         identifier(group["name"])
         if group["name"] in names:
@@ -49,16 +87,28 @@ def expand(s):
                 raise ValueError("Traffic interval must be positive")
         if "deadline_s" in group:
             number(group["deadline_s"], 1e-9, math.inf)
+        if "size" in group:
+            check_size(group)
         directions = ("downlink", "uplink") if group["direction"] == "both" else (group["direction"],)
-        for _ in range(group["ue_count"]):
-            if ue_index >= len(s["ues"]):
+        if "ue_ids" in group:
+            ids = group["ue_ids"]
+            if (not isinstance(ids, list) or len(ids) != group["ue_count"] or len(set(ids)) != len(ids)
+                    or any(type(i) is not str or i not in position for i in ids) or claimed & set(ids)):
+                raise ValueError("ue_ids must name distinct, unclaimed UEs and match ue_count")
+            claimed.update(ids)
+            members = [position[i] for i in ids]
+        else:
+            if ue_index + group["ue_count"] > len(s["ues"]):
                 raise ValueError("Traffic group counts exceed UE count")
+            members = range(ue_index, ue_index + group["ue_count"])
+            ue_index += group["ue_count"]
+        for member in members:
             for ue_app, direction in enumerate(directions):
-                flows.append(dict(group, direction=direction, ue_id=s["ues"][ue_index]["id"],
-                                  ue_index=ue_index, ue_app=ue_app, server_app=len(flows),
+                flows.append(dict(group, direction=direction, ue_id=s["ues"][member]["id"],
+                                  ue_index=member, ue_app=ue_app, server_app=len(flows),
                                   port=5000+len(flows)))
-            ue_index += 1
-    if ue_index != len(s["ues"]):
+    # Groups that name their UEs may leave some UEs without traffic. Positional groups must cover them all.
+    if not claimed and ue_index != len(s["ues"]):
         raise ValueError("Traffic group counts must sum to UE count")
     return flows
 
@@ -96,7 +146,7 @@ def application_ini(s):
             start += f" + uniform(0s, {min(seconds, window):.12g}s)"
         lines += [f'{sender}.typename = "UdpBasicApp"', f'{sink}.typename = "UdpSink"',
                   f'{sender}.destAddresses = "{destination}"', f"{sender}.destPort = {flow['port']}",
-                  f"{sink}.localPort = {flow['port']}", f"{sender}.messageLength = {flow['payload_bytes']}B",
+                  f"{sink}.localPort = {flow['port']}", f"{sender}.messageLength = {size_expression(flow)}",
                   f"{sender}.sendInterval = {arrival}", f"{sender}.startTime = {start}",
                   f"{sender}.stopTime = {flow['stop_s']:.12g}s"]
         if "traffic_groups" in s:
