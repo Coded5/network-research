@@ -280,23 +280,24 @@ array. Omit it, or set `"model": "none"`, to keep the previous behavior.
 |---|---|
 | `none` | No beamforming. This is the default |
 | `ideal` | Points exactly at the UE in every calculation |
-| `codebook` | Best of `beams` fixed azimuth beams across a 120° sector, in every calculation |
+| `codebook` | Best beam of a fixed grid, in every calculation. Each panel has `beams` azimuth × `rows` downward zenith beams |
 | `sweep` | Codebook choice made once per `sweep_period_ns` window and held, so it goes stale while the UE moves |
 
-Each gNB has a `rows` × `cols` half-wavelength planar array with the 3GPP
-TR 38.901 element pattern, which peaks at 8 dBi. Peak beam gain is
-8 + 10·log10(rows·cols) dBi, which is 26.1 dBi for 8×8. The panel faces
-`boresight_deg[cell]`, measured from the +x axis. The default is 0. The beam
-gain replaces the gNB antenna gain, so `antennGainEnB` is set to 0 dBi. It
-applies to the serving downlink signal for data and CQI, and to RSRP. It also
-applies to each interfering gNB, which points at the UE it last served.
+Each gNB is a three-panel site. Each panel is a `rows` × `cols` half-wavelength
+planar array with the 3GPP TR 38.901 element pattern, which peaks at 8 dBi. Peak
+beam gain is 8 + 10·log10(rows·cols) dBi, which is 26.1 dBi for 8×8. The first
+panel faces `boresight_deg[cell]`, measured from the +x axis. The default is 0.
+The others face 120° and 240° further round. The nearest panel serves each UE.
 
-Beams work with every channel type. The `friis`, `obstacle` and `sionna` traces
-leave out `antenna_gain_dbi` when beams are on, so gain is not counted twice.
-An external trace must use isotropic antennas, as its manifest declares.
-Received power and the GUI heatmap do not include beam gain.
+On the downlink, the beam gain replaces the gNB antenna gain, including the
+`antenna_gain_dbi` inside `friis`, `obstacle` and `sionna` traces. It applies to
+the serving signal for data and CQI, to RSRP, and to each interfering gNB, which
+points at the UE it last served. The uplink keeps its fixed antenna gain. An
+external trace must use isotropic antennas, as its manifest declares. Received
+power and the GUI heatmap show the fixed antenna gain, not the beam gain.
 
-Rebuild with `make cpp` to install the hook. Then run the pilot, in which one
+Rebuild with `make cpp` to install the hook. If the build reports an older beam
+hook, run the command it prints first. Then run the pilot, in which one
 UE walks across the beams of the west cell:
 
 ```sh
@@ -305,11 +306,19 @@ python -m netsim.cli run scenarios/beam-pilot.json
 
 `beam_gain` (dB) and `beam_index` are recorded by default when beams are on.
 They export one row per downlink data reception, with the UE as entity and the serving cell as peer. `beam_index` is
-−1 for `ideal`. For `sweep`, `manifest.json` reports `beam_overhead`. This is
-the share of resources an SSB burst would occupy, counting 4 symbols × 20 RBs
-per beam in each sweep period. It is not subtracted from throughput.
+−1 for `ideal`. Otherwise it is `(panel · beams + azimuth beam) · rows + zenith
+beam`, counting each from 0. For `sweep`, `manifest.json` reports
+`beam_overhead`. This is the share of resources an SSB burst would occupy,
+counting 4 symbols × 20 RBs for each of the `beams × rows` beams in each sweep
+period. It is not subtracted from throughput, but a sweep above 100% is
+rejected. The defaults take 73% on a 9 MHz carrier.
+
+In the pilot, a 20 ms or 100 ms sweep stays within 0.1 dB of `codebook` on
+average. To see beams go stale, raise `sweep_period_ns`. At 500 ms the gain
+drops to 11 dB at worst, against 21 dB for `codebook`.
 
 Beam directions are geometric. Simu5G's channel has one gain per link, so
-beams see no multipath angles. Each UE gets one beam, with no MU-MIMO. Beams
+beams see no multipath angles. Codebook beams point below the horizon, so UEs
+above their gNB get little gain. Each UE gets one beam, with no MU-MIMO. Beams
 apply to the downlink only. Beam failure recovery and scheduled sweep
 overhead are not modeled. Section 2.10 of `IMPLEMENTATION.md` gives the design.

@@ -59,8 +59,8 @@ class Runner:
         observes_interference = INTERFERENCE_METRICS.keys() & set(scenario["metrics"])
         if (model != "native" or observes_interference) and not build.get("interference_models"):
             raise ValueError("Resolved build lacks the interference hook. Run make cpp to rebuild.")
-        if scenario["beam"]["model"] != "none" and not build.get("beam_models"):
-            raise ValueError("Resolved build lacks the beam hook. Run make cpp to rebuild.")
+        if scenario["beam"]["model"] != "none" and build.get("beam_models") != 2:
+            raise ValueError("Resolved build lacks the current beam hook. Run make cpp to rebuild.")
         run_id = uuid.uuid4().hex
         path = self._path(run_id)
         path.mkdir(parents=True)
@@ -193,15 +193,18 @@ class Runner:
                 env["NETWORK_SIM_CONSTANT_W"] = str(interference["constant_w"])
             elif interference["model"] == "rician":
                 env["NETWORK_SIM_RICIAN_K_DB"] = str(interference["k_db"])
-            for key in ("", "_ROWS", "_COLS", "_COUNT", "_PERIOD_NS", "_BORESIGHT", "_CSV"):
+            for key in ("", "_ROWS", "_COLS", "_COUNT", "_PERIOD_NS", "_BORESIGHT", "_TRACE_GAIN", "_CSV"):
                 env.pop(f"NETWORK_SIM_BEAM{key}", None)
             beam = scenario["beam"]
             if beam["model"] != "none":
+                generated = scenario["channel"]["type"] not in ("builtin", "trace")
                 env.update(NETWORK_SIM_BEAM=beam["model"], NETWORK_SIM_BEAM_ROWS=str(beam["rows"]),
                            NETWORK_SIM_BEAM_COLS=str(beam["cols"]), NETWORK_SIM_BEAM_COUNT=str(beam["beams"]),
                            NETWORK_SIM_BEAM_PERIOD_NS=str(beam["sweep_period_ns"]),
                            NETWORK_SIM_BEAM_BORESIGHT=",".join(
-                               str(beam["boresight_deg"].get(cell["id"], 0)) for cell in scenario["cells"]))
+                               str(beam["boresight_deg"].get(cell["id"], 0)) for cell in scenario["cells"]),
+                           NETWORK_SIM_BEAM_TRACE_GAIN=",".join(
+                               str(cell.get("antenna_gain_dbi", 0) if generated else 0) for cell in scenario["cells"]))
                 if beam["model"] == "sweep":
                     manifest["beam_overhead"] = beam_overhead(scenario)
             observe = INTERFERENCE_METRICS.keys() & set(scenario["metrics"])

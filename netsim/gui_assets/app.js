@@ -604,14 +604,14 @@ function renderSettings() {
     if (draft.interference.model === "rician") {
         field(interference, "Rician K-factor (dB)", draft.interference, "k_db");
     }
-    const beam = panel("Beam management", "Steers each cell’s downlink with an antenna array. The beam gain replaces the cell’s antenna gain. Set each cell’s boresight in its properties.");
+    const beam = panel("Beam management", "Steers each cell’s downlink with three antenna panels. The beam gain replaces the cell’s downlink antenna gain. Set each cell’s boresight in its properties.");
     field(beam, "Model", draft.beam, "model", ["none", "ideal", "codebook", "sweep"], () => {
         draft.beam = beamFill(draft.beam);
         syncMetrics(["beam_gain", "beam_index"]);
         renderEditor();
     });
     if (draft.beam.model !== "none") {
-        for (const [key, title] of [["rows", "Array rows"], ["cols", "Array columns"], ["beams", "Codebook beams"]]) {
+        for (const [key, title] of [["rows", "Array rows"], ["cols", "Array columns"], ["beams", "Azimuth beams per panel"]]) {
             const input = field(beam, title, draft.beam, key);
             input.min = input.step = "1";
         }
@@ -799,9 +799,9 @@ function draw() {
         const beam = run && latest(ue.id, "beam_index");
         const source = beam && scenario.cells.find(c => c.id === beam.peer_id);
         if (source) {
-            const [cx, cy] = source.position_m, [ux, uy] = position(ue, clock), {beams, boresight_deg} = scenario.beam;
+            const [cx, cy] = source.position_m, [ux, uy] = position(ue, clock), {beams, rows, boresight_deg} = scenario.beam;
             const azimuth = beam.value < 0 ? Math.atan2(uy - cy, ux - cx)
-                : ((boresight_deg[source.id] ?? 0) - 60 + 120 * (beam.value + .5) / beams) * Math.PI / 180;
+                : ((boresight_deg[source.id] ?? 0) - 60 + 120 * (Math.floor(beam.value / rows) + .5) / beams) * Math.PI / 180;
             const length = Math.hypot(ux - cx, uy - cy);
             line(source.position_m, [cx + length * Math.cos(azimuth), cy + length * Math.sin(azimuth)], "#b197fc", []);
         }

@@ -154,18 +154,21 @@ if interference_include not in text:
     text = interference_include + "\n" + prefix + sinr + suffix[:start] + downlink + suffix[end:]
     header.write_text(declaration)
 beam_include = '#include "Beam.h"'
+if beam_include in text and "nullptr) - antennaGainEnB_;" not in text:
+    raise SystemExit("Simu5G has an older beam hook. Restore its channel model, then run make cpp again:\n"
+                     f"git -C {sys.argv[1]} checkout -- src/stack/phy/ChannelModel")
 if beam_include not in text:
     for marker, name in (("\n    //=============== END ANGULAR ATTENUATION =================\n",
                           "lteInfo->getFrameType() == DATAPKT ? getSimulation()->getModule(binder_->getOmnetId(ueId))->getFullName() : nullptr"),
                          ("\n    // =============== END ANGULAR ATTENUATION =================\n", "nullptr")):
         replace_once(marker, marker + f"""    if (dir == DL && networksim::beamModel() != networksim::BeamModel::None)
         recvPower += networksim::beamGainDb(num(eNbId), num(ueId), enbCoord, ueCoord,
-                simTime().inUnit(SIMTIME_NS), {name});
+                simTime().inUnit(SIMTIME_NS), {name}) - antennaGainEnB_;
 """)
     txPwr = "txPwr = (*it)->txPwr - angularAtt - cableLoss_ + antennaGainEnB_ + antennaGainUe_;"
     replace_once(txPwr, txPwr + """
         if (networksim::beamModel() != networksim::BeamModel::None)
-            txPwr += networksim::interfererBeamGainDb(num(id), interfChanModel->phy_->getCoord(), coord);""")
+            txPwr += networksim::interfererBeamGainDb(num(id), interfChanModel->phy_->getCoord(), coord) - antennaGainEnB_;""")
     text = beam_include + "\n" + text
 if text != original:
     source.write_text(text)

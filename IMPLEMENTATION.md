@@ -346,14 +346,23 @@ before running the fading cases and report the spread across seeds.
 Steer each gNB's downlink with a planar antenna array. Simu5G 1.3.0 has no
 beamforming. It does apply a per-link angular attenuation for sector antennas
 in `getSINR`, `getRSRP` and `computeDownlinkInterference`. The beam hook
-(`native/Beam.h`) adds a beam gain right after each of those three places, so
-the desired signal, CQI, RSRP and neighbor interference all see the beam.
+(`native/Beam.h`) replaces the gNB antenna gain with a beam gain right after each
+of those three places, so the desired signal, CQI, RSRP and neighbor
+interference all see the beam.
 
 | Model | Steering | Role |
 |---|---|---|
 | `ideal` | Exact UE angles | Upper bound |
-| `codebook` | Best of `beams` fixed azimuth beams over 120°, in every calculation | Perfect selection from a finite codebook |
+| `codebook` | Best of `beams` azimuth × `rows` zenith beams, in every calculation | Perfect selection from a finite codebook |
 | `sweep` | Codebook choice at the first calculation of each `sweep_period_ns` window, held for that window per gNB–UE pair | SSB-style sweeping: beams go stale as UEs move, at a resource cost |
+
+Each gNB is a site with three panels, facing 0°, 120° and 240° from
+`boresight_deg`. The panel nearest in azimuth serves the UE. The panels mirror
+each other, so no other panel offers a better beam. The codebook of each panel
+pairs azimuths $-60^\circ+120^\circ(k+\tfrac12)/B$ with zeniths
+$\arccos(-(j+\tfrac12)/R)$. An array's beams have equal width in $\cos\theta$, so
+the zenith beams are evenly spaced there. A single-row array cannot tilt and uses
+$90^\circ$. `beam_index` is $(pB+k)R+j$ for panel $p$.
 
 Let $\phi$ be the azimuth from the gNB to the UE relative to the panel's
 boresight, and $\theta$ the zenith angle, where 90° is the horizon. The
@@ -370,8 +379,11 @@ $$
 
 with $x=\pi(\sin\theta\sin\phi-\sin\theta_0\sin\phi_0)$ and
 $y=\pi(\cos\theta-\cos\theta_0)$. The peak is $8+10\log_{10}(RC)$ dBi.
-The INI sets `antennGainEnB` to 0 dBi, so the gain is counted once. Trace
-gains are defined at isotropic antennas, so the beam gain adds on top of them.
+Simu5G uses `antennGainEnB` for both the downlink and the gNB's uplink reception,
+so the INI keeps it and each downlink hook subtracts it again. Generated traces
+contain `antenna_gain_dbi` for both directions. The runner passes it in
+`NETWORK_SIM_BEAM_TRACE_GAIN` and the hook subtracts it too. A run with beams
+therefore differs from one without only in the downlink hook.
 
 Interfering gNBs point at the UE they last served with downlink data. Before
 that, only the element gain applies. gNB `i` is Simu5G MacNodeId `i + 1`.
@@ -379,15 +391,19 @@ Python passes the settings through `NETWORK_SIM_BEAM*` environment variables.
 The hook writes one `beam.csv` row (`time_ns,gnb,ue,beam_index,gain_db`) per
 downlink data reception. These rows become the `beam_gain` and `beam_index`
 metrics. With `sweep`, the manifest reports
-`beam_overhead` $=4B\min(20,N)/(14\,T\,N)$. Here $B$ is the number of beams,
-$N$ the number of resource blocks and $T$ the sweep period in ms, with one SSB
-of 4 symbols × 20 RBs per beam and 14 symbols per 1 ms slot.
+`beam_overhead` $=4BR\min(20,N)/(14\,T\,N)$. Here $B$ is the number of azimuth
+beams, $R$ the number of rows, $N$ the number of resource blocks and $T$ the
+sweep period in ms, with one SSB of 4 symbols × 20 RBs per beam and 14 symbols
+per 1 ms slot. The three panels are assumed to sweep at the same time. Validation
+rejects a sweep above 1. An exhaustive sweep of narrow beams is expensive, so
+real networks sweep a few wide SSB beams and refine them with CSI-RS.
 
 Validation:
 
 1. Unit test (`native/beam_test.cpp`). It covers peak gain, off-beam loss, a
    sweep beam held within a period and re-picked at the next, interferer
-   steering, and finite gain for co-located positions.
+   steering, and finite gain for co-located positions. All around a site, the
+   codebook must stay within 2 dB of `ideal`.
 2. A fixture run with one gNB and a stationary UE at known angles.
    `beam_gain` should match the formula within 0.1 dB.
 3. `scenarios/beam-pilot.json`. Compare `ideal`, `codebook` and `sweep` at

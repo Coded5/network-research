@@ -176,9 +176,7 @@ def generate(s, output, interval_ns, scene_path=None, *, seed=17, depth=None,
                             raise ValueError("Friis requires nonzero link distance")
                         power = (299792458 / (4 * math.pi * frequency * distance)) ** 2
                         detected = True
-                    # With beams on, native/Beam.h supplies the gNB antenna gain instead.
-                    if (detected and channel["type"] in ("friis", "obstacle", "sionna")
-                            and s.get("beam", {}).get("model", "none") == "none"):
+                    if detected and channel["type"] in ("friis", "obstacle", "sionna"):
                         power *= 10 ** (cell.get("antenna_gain_dbi", 0) / 10)
                     writer.writerow([time, cell["id"], ue["id"], carrier["id"],
                                      10 * math.log10(power) if detected else "",

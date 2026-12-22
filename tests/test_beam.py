@@ -35,41 +35,30 @@ class Beam(unittest.TestCase):
             with self.subTest(beam=beam), self.assertRaises(ValueError):
                 resolve(self.with_beam(beam))
 
-    def test_ini_zeroes_gnb_gain(self):
-        for trace in (False, True):
-            s = resolve(self.with_beam({"model": "ideal"}))
-            s["cells"][0]["antenna_gain_dbi"] = 15
-            if trace:
-                s["channel"] = {"type": "trace"}
-            text = ini(s, 17)
-            self.assertEqual(text.count("**.antennGainEnB = 0dBi"), 1)
-            self.assertNotIn("channelModel[0].antennGainEnB", text)
-        old = resolve(self.ref)
-        del old["beam"]
-        old.setdefault("beam", {"model": "none"})
-        self.assertIn("[General]", ini(old, 17))
+    def test_beams_leave_ini_and_generated_trace_unchanged(self):
+        # The uplink uses the same antenna gain, so only the downlink hook may replace it.
+        self.ref["cells"][0]["antenna_gain_dbi"] = 15
+        for channel in ("builtin", "friis"):
+            outputs = []
+            for model in ("none", "ideal"):
+                s = resolve(dict(self.with_beam({"model": model}), channel={"type": channel}))
+                with tempfile.TemporaryDirectory() as directory:
+                    trace = generate(s, directory, s["duration_ns"]).read_text()
+                outputs.append((ini(s, 17), trace))
+            with self.subTest(channel=channel):
+                self.assertEqual(*outputs)
 
     def test_default_metrics_follow_beam_model(self):
         self.ref.pop("metrics", None)
         self.assertFalse(BEAM_METRICS.keys() & set(resolve(self.ref)["metrics"]))
         self.assertLessEqual(BEAM_METRICS.keys(), set(resolve(self.with_beam({"model": "ideal"}))["metrics"]))
 
-    def test_generated_trace_leaves_antenna_gain_to_beams(self):
-        self.ref["cells"][0]["antenna_gain_dbi"] = 15
-        wall = {"shape": "wall", "points_m": [[500, 500], [510, 500]]}
-        for channel, obstacles in (("friis", []), ("obstacle", [wall])):
-            gains = {}
-            for model in ("none", "ideal"):
-                s = resolve(dict(self.with_beam({"model": model}), channel={"type": channel}, obstacles=obstacles))
-                with tempfile.TemporaryDirectory() as directory:
-                    with generate(s, directory, s["duration_ns"]).open() as stream:
-                        gains[model] = float(next(csv.DictReader(stream))["gain_db"])
-            with self.subTest(channel=channel):
-                self.assertAlmostEqual(gains["none"] - gains["ideal"], 15)
-
     def test_overhead(self):
-        s = resolve(self.with_beam({"model": "sweep", "beams": 16, "sweep_period_ns": 20_000_000}))
-        self.assertAlmostEqual(beam_overhead(s), 1280 / 14000, delta=1e-12)
+        s = resolve(self.with_beam({"model": "sweep", "rows": 4, "beams": 16, "sweep_period_ns": 20_000_000}))
+        self.assertAlmostEqual(beam_overhead(s), 4 * 1280 / 14000, delta=1e-12)
+        with self.assertRaisesRegex(ValueError, "sweep_period_ns"):
+            resolve(self.with_beam({"model": "sweep", "beams": 64, "sweep_period_ns": 1_000_000}))
+        resolve(self.with_beam({"model": "codebook", "beams": 64, "sweep_period_ns": 1_000_000}))
 
     def test_normalize_reads_beam_csv(self):
         s = resolve(dict(self.with_beam({"model": "sweep"}), metrics=["beam_gain", "beam_index"]))

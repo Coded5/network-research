@@ -45,26 +45,63 @@ inline double beamPatternDb(double azDeg, double zenDeg, double steerAzDeg, doub
 struct BeamConfig {
     int rows, cols, count;
     int64_t periodNs;
-    std::vector<double> boresight;
+    std::vector<double> boresight, traceGain;
 };
 
 inline const BeamConfig& beamConfig()
 {
     static const BeamConfig config = [] {
         BeamConfig c{static_cast<int>(envNumber("NETWORK_SIM_BEAM_ROWS")), static_cast<int>(envNumber("NETWORK_SIM_BEAM_COLS")),
-                static_cast<int>(envNumber("NETWORK_SIM_BEAM_COUNT")), static_cast<int64_t>(envNumber("NETWORK_SIM_BEAM_PERIOD_NS")), {}};
-        std::stringstream list(std::getenv("NETWORK_SIM_BEAM_BORESIGHT"));
-        for (std::string item; std::getline(list, item, ',');)
-            c.boresight.push_back(std::stod(item));
+                static_cast<int>(envNumber("NETWORK_SIM_BEAM_COUNT")), static_cast<int64_t>(envNumber("NETWORK_SIM_BEAM_PERIOD_NS")), {}, {}};
+        for (auto [name, values] : {std::make_pair("NETWORK_SIM_BEAM_BORESIGHT", &c.boresight),
+                                    std::make_pair("NETWORK_SIM_BEAM_TRACE_GAIN", &c.traceGain)}) {
+            std::stringstream list(std::getenv(name));
+            for (std::string item; std::getline(list, item, ',');)
+                values->push_back(std::stod(item));
+        }
         return c;
     }();
     return config;
 }
 
+// A site has three panels, facing 0, 120 and 240 degrees from its boresight. azDeg is relative to the panel.
 struct BeamSteer {
     double azDeg, zenDeg;
-    int index;
+    int panel, index;
 };
+
+inline double steeredGainDb(double azDeg, double zenDeg, const BeamSteer& steer)
+{
+    const auto& c = beamConfig();
+    return beamPatternDb(std::remainder(azDeg - 120 * steer.panel, 360), zenDeg, steer.azDeg, steer.zenDeg, c.rows, c.cols);
+}
+
+inline BeamSteer exactSteer(double azDeg, double zenDeg)
+{
+    const int panel = (std::lround(azDeg / 120) + 3) % 3;
+    return {std::remainder(azDeg - 120 * panel, 360), zenDeg, panel, -1};
+}
+
+// Best beam of the nearest panel. The panels mirror each other, so no other panel has a better one.
+inline BeamSteer codebookSteer(double azDeg, double zenDeg)
+{
+    const auto& c = beamConfig();
+    const int panel = exactSteer(azDeg, zenDeg).panel;
+    BeamSteer best{};
+    double bestDb = -1e300;
+    for (int k = 0; k < c.count; ++k)
+        for (int j = 0; j < c.rows; ++j) {
+            // Even steps in cos(zenith) below the horizon. A single row cannot tilt.
+            const double zenith = c.rows == 1 ? 90 : std::acos(-(j + 0.5) / c.rows) * 57.29577951308232;
+            const BeamSteer beam{-60 + 120 * (k + 0.5) / c.count, zenith, panel, (panel * c.count + k) * c.rows + j};
+            const double db = steeredGainDb(azDeg, zenDeg, beam);
+            if (db > bestDb) {
+                bestDb = db;
+                best = beam;
+            }
+        }
+    return best;
+}
 
 inline std::map<uint64_t, BeamSteer>& lastServed()
 {
@@ -72,7 +109,7 @@ inline std::map<uint64_t, BeamSteer>& lastServed()
     return served;
 }
 
-// Local azimuth/zenith (degrees) of the UE as seen from gNB `gnb` (MacNodeId, so cell index + 1).
+// Azimuth from the boresight and zenith (degrees) of the UE as seen from gNB `gnb` (MacNodeId, so cell index + 1).
 template <class C>
 std::pair<double, double> beamAngles(uint64_t gnb, const C& gnbPos, const C& uePos)
 {
@@ -83,6 +120,7 @@ std::pair<double, double> beamAngles(uint64_t gnb, const C& gnbPos, const C& ueP
             distance == 0 ? 90 : std::acos(dz / distance) * deg};
 }
 
+// Beam gain, less the antenna gain that a generated trace already contains for this gNB.
 template <class C>
 double beamGainDb(uint64_t gnb, uint64_t ue, const C& gnbPos, const C& uePos, int64_t timeNs, const char *ueName)
 {
@@ -90,32 +128,19 @@ double beamGainDb(uint64_t gnb, uint64_t ue, const C& gnbPos, const C& uePos, in
     const auto& c = beamConfig();
     const auto angles = beamAngles(gnb, gnbPos, uePos);
     const double az = angles.first, zen = angles.second;
-    const auto bestBeam = [&] {
-        BeamSteer best{0, 90, -1};
-        double bestDb = -1e300;
-        for (int k = 0; k < c.count; ++k) {
-            const double steer = -60 + 120 * (k + 0.5) / c.count;
-            const double db = beamPatternDb(az, zen, steer, 90, c.rows, c.cols);
-            if (db > bestDb) {
-                bestDb = db;
-                best = {steer, 90, k};
-            }
-        }
-        return best;
-    };
-    BeamSteer steer{az, zen, -1};
+    BeamSteer steer = exactSteer(az, zen);
     if (beamModel() == BeamModel::Codebook) {
-        steer = bestBeam();
+        steer = codebookSteer(az, zen);
     }
     else if (beamModel() == BeamModel::Sweep) {
         auto& [epoch, beam] = held.try_emplace(std::make_pair(gnb, ue), -1, steer).first->second;
         if (epoch != timeNs / c.periodNs) {
             epoch = timeNs / c.periodNs;
-            beam = bestBeam();
+            beam = codebookSteer(az, zen);
         }
         steer = beam;
     }
-    const double gain = beamPatternDb(az, zen, steer.azDeg, steer.zenDeg, c.rows, c.cols);
+    const double gain = steeredGainDb(az, zen, steer);
     if (ueName) {
         lastServed()[gnb] = steer;
         static std::ofstream out(std::getenv("NETWORK_SIM_BEAM_CSV"));
@@ -123,19 +148,18 @@ double beamGainDb(uint64_t gnb, uint64_t ue, const C& gnbPos, const C& uePos, in
             throw std::runtime_error("Cannot write beam observations");
         out << timeNs << ",gnb[" << gnb - 1 << "]," << ueName << ',' << steer.index << ',' << gain << std::endl;
     }
-    return gain;
+    return gain - c.traceGain.at(gnb - 1);
 }
 
 // Gain of gNB `gnb` toward a UE it is not serving: its last served beam, or one element if it has served nobody.
 template <class C>
 double interfererBeamGainDb(uint64_t gnb, const C& gnbPos, const C& uePos)
 {
-    const auto& c = beamConfig();
     const auto [az, zen] = beamAngles(gnb, gnbPos, uePos);
     const auto served = lastServed().find(gnb);
-    if (served == lastServed().end())
-        return beamPatternDb(az, zen, az, zen, 1, 1);
-    return beamPatternDb(az, zen, served->second.azDeg, served->second.zenDeg, c.rows, c.cols);
+    const double local = exactSteer(az, zen).azDeg;
+    return (served == lastServed().end() ? beamPatternDb(local, zen, local, zen, 1, 1)
+                                         : steeredGainDb(az, zen, served->second)) - beamConfig().traceGain.at(gnb - 1);
 }
 
 } // namespace networksim

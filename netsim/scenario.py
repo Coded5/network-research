@@ -290,6 +290,9 @@ def resolve(scenario):
         if "metrics" not in scenario:
             s["metrics"] = [m for m in s["metrics"] if m not in BEAM_METRICS]
     s["beam"] = beam
+    if beam["model"] == "sweep" and beam_overhead(s) > 1:
+        raise ValueError("The beam sweep needs more resources than the carrier has. "
+                         "Raise sweep_period_ns or lower beams or rows")
 
     number(s["warmup_s"], 0, s["duration_ns"] / 1e9)
     from .traffic import expand
@@ -299,7 +302,7 @@ def resolve(scenario):
 
 def beam_overhead(s):
     bands = s["carrier"]["bandwidth_hz"] // 180_000
-    return s["beam"]["beams"] * 4 * min(20, bands) / (14 * s["beam"]["sweep_period_ns"] / 1e6 * bands)
+    return s["beam"]["beams"] * s["beam"]["rows"] * 4 * min(20, bands) / (14 * s["beam"]["sweep_period_ns"] / 1e6 * bands)
 
 
 def ini(s, seed):
@@ -350,13 +353,10 @@ def ini(s, seed):
                 lines.append(f"*.gnb[{i}].x2App[{k}].server.localPort = {5000 + k}")
                 lines.append(f'*.gnb[{i}].x2App[{k}].client.connectAddress = "gnb[{j}]%x2ppp{peer_gate}"')
                 lines.append(f"*.gnb[{i}].x2App[{k}].client.connectPort = {5000 + peer_app}")
-    beams = s["beam"]["model"] != "none"
     if s["channel"]["type"] != "builtin":
         lines += ["**.shadowing = false", "**.fading = false", "**.antennaGainUe = 0dBi",
                   "**.antennGainEnB = 0dBi", "**.antennGainMicro = 0dBi", "**.cable_loss = 0dB",
                   "**.d2d_interference = false"]
-    elif beams:
-        lines.append("**.antennGainEnB = 0dBi")
     for name, nodes in (("gnb", s["cells"]), ("ue", s["ues"])):
         for i, node in enumerate(nodes):
             prefix = f"*.{name}[{i}]"
@@ -366,7 +366,7 @@ def ini(s, seed):
                 if "tx_power_dbm" in node:
                     power_param = "txPower" if s["channel"]["type"] == "builtin" else "eNodeBTxPower"
                     lines.append(f"{prefix}.cellularNic.phy.{power_param} = {node['tx_power_dbm']}dBm")
-                if "antenna_gain_dbi" in node and s["channel"]["type"] == "builtin" and not beams:
+                if "antenna_gain_dbi" in node and s["channel"]["type"] == "builtin":
                     gain_param = ("antennGainMicro" if node.get("cell_class") in ("micro", "pico", "femto")
                                   else "antennGainEnB")
                     lines.append(f"{prefix}.cellularNic.channelModel[0].{gain_param} = {node['antenna_gain_dbi']}dBi")
