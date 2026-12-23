@@ -269,6 +269,12 @@ class Runner:
             finally:
                 attempts.sort(key=lambda entry: seeds.index(entry["seed"]))
             state = "cancelled" if cancelled.exists() else "succeeded"
+            if state == "succeeded" and "traffic_groups" in scenario:
+                from .traffic_summary import summarize_seeds
+                files = [path / str(seed) / "traffic.json" for seed in seeds]
+                if all(file.is_file() for file in files):
+                    publish(path / "traffic_summary.json", summarize_seeds(
+                        {seed: json.loads(file.read_text()) for seed, file in zip(seeds, files)}))
         except Exception as error:
             manifest["error"] = str(error)
             if cancelled.exists():
@@ -278,5 +284,7 @@ class Runner:
             str(file.relative_to(path)): digest(file)
             for item in attempts for file in (path / item["directory"]).iterdir() if file.is_file()
         }
+        if (path / "traffic_summary.json").is_file() and state == "succeeded":
+            manifest["outputs"]["traffic_summary.json"] = digest(path / "traffic_summary.json")
         publish(path / "manifest.json", manifest)
         publish(path / "status.json", {"run_id": run_id, "state": state})

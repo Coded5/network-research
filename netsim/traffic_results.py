@@ -2,6 +2,7 @@
 
 import csv
 import math
+from fractions import Fraction
 
 from .traffic import endpoints, expand
 
@@ -13,6 +14,34 @@ def percentile(values, p):
     index = (len(ordered)-1)*p
     lo = int(index)
     return ordered[lo] + (ordered[math.ceil(index)]-ordered[lo])*(index-lo)
+
+
+# (target key, observed class field, True when observed must be >= required)
+TARGET_CHECKS = (("delivery_ratio_min", "delivery_ratio", True),
+                 ("deadline_success_min", "deadline_success_ratio", True),
+                 ("delay_p99_max_s", "delay_p99_s", False))
+
+
+def verdict(entry, target):
+    """Pass/fail of one class against its target. Failures are sent minus on-time deliveries, so late and
+    undelivered packets both count, and packets still in flight at cutoff are losses, as in the ratios."""
+    target = target or {}
+    checks = []
+    for key, field, at_least in TARGET_CHECKS:
+        if key in target:
+            seen = entry[field]
+            ok = None if seen is None else (seen >= target[key] if at_least else seen <= target[key])
+            checks.append(dict(name=key, required=target[key], observed=seen, **{"pass": ok}))
+    results = [c["pass"] for c in checks]
+    passed = None if not checks else False if False in results else None if None in results else True
+    # Rule of three: zero failures in n packets only show a ratio p at 95% confidence when n >= 3/(1-p).
+    high = [target[k] for k in ("delivery_ratio_min", "deadline_success_min") if target.get(k, 0) >= .999]
+    needed = None
+    if high:
+        needed = math.ceil(3/(1-Fraction(str(max(high))))) if max(high) < 1 else None
+    return dict(target=target or None, checks=checks, **{"pass": passed},
+                evidence_packets_needed=needed,
+                evidence_sufficient=(needed is not None and entry["packets_sent"] >= needed) if high else None)
 
 
 def summarize(export, scenario):
@@ -64,6 +93,7 @@ def summarize(export, scenario):
         delays = [v for r in members for v in r["delays_s"]]
         deadline = next(f.get("deadline_s") for f in flows if f["name"] == name)
         rates = [r["goodput_bps"] for r in members if r["goodput_bps"] is not None]
+        target = next(f.get("target") for f in flows if f["name"] == name)
         classes.append(dict(name=name, direction=direction, packets_sent=sent, packets_received=received,
             bytes_sent=sum(r["bytes_sent"] for r in members), bytes_received=sum(r["bytes_received"] for r in members),
             goodput_bps=sum(rates), ue_throughput_p05_bps=percentile(rates,.05),
@@ -71,6 +101,7 @@ def summarize(export, scenario):
             deadline_success_ratio=sum(d <= deadline for d in delays)/sent
                 if deadline is not None and sent and not saturated else None,
             delay_p50_s=percentile(delays,.5), delay_p95_s=percentile(delays,.95), delay_p99_s=percentile(delays,.99)))
+        classes[-1].update(verdict(classes[-1], target))
     for record in records:
         record.pop("delays_s")
     return dict(warmup_s=scenario.get("warmup_s",0), cutoff_s=scenario["duration_ns"]/1e9,

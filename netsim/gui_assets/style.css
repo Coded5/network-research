@@ -295,3 +295,10 @@ pre { white-space: pre-wrap; overflow: auto; max-height: 20rem; overflow-wrap: a
 .chips { margin: 6px 0 }
 .chips button[aria-pressed=false] { opacity: .85 }
 .ue-picker + button, .ue-picker ~ button { margin-top: 14px }
+
+.warning { color: #ffb454 }
+.badge { padding: 1px 6px; border-radius: 3px; font-size: 11px; color: #10141a }
+.badge.pass { background: #63e6be } .badge.fail { background: #ff8787 } .badge.na { background: #adb5bd }
+.check { font-size: 11px; color: var(--muted); margin-top: 3px; white-space: normal }
+.check.warning { color: #ffb454 }
+.badge { display: table; margin-top: 3px }

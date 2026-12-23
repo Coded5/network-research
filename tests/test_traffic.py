@@ -115,6 +115,21 @@ class Traffic(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve(short)
 
+    def test_group_targets_are_validated(self):
+        self.groups({}, {}, {})
+        raw = json.loads(json.dumps(self.template))
+        raw["traffic_groups"][0]["deadline_s"] = 0.01
+        raw["traffic_groups"][0]["target"] = {"delivery_ratio_min": 0.99, "deadline_success_min": 0.999, "delay_p99_max_s": 0.01}
+        self.assertEqual(expand(resolve(raw))[0]["target"]["delivery_ratio_min"], 0.99)
+        for bad in ({}, {"nope": 1}, {"delivery_ratio_min": 1.5}, {"delay_p99_max_s": 0}, [1]):
+            raw["traffic_groups"][0]["target"] = bad
+            with self.assertRaises(ValueError, msg=bad):
+                resolve(raw)
+        del raw["traffic_groups"][0]["deadline_s"]
+        raw["traffic_groups"][0]["target"] = {"deadline_success_min": 0.9}
+        with self.assertRaises(ValueError):
+            resolve(raw)
+
     def test_packet_size_distributions(self):
         uniform = {"distribution": "uniform", "min_bytes": 200, "max_bytes": 2000}
         normal = {"distribution": "normal", "stddev_bytes": 105, "min_bytes": 500, "max_bytes": 1500}

@@ -185,12 +185,38 @@ function moveUes(groups, ids, target) {
     target.ue_count = target.ue_ids.length;
     for (let i = groups.length - 1; i >= 0; i--) if (!groups[i].ue_count) groups.splice(i, 1);
 }
-let ueFilter = "", dropCommit;
-const PROFILE_KEYS = ["direction", "payload_bytes", "arrival", "interval_s", "deadline_s"];
+let ueFilter = "", dropCommit, requirementsOpen;
 const SIZE_KINDS = ["fixed", "uniform", "normal"];
+// Defaults for the required fields of each burst arrival (a preset-like starting point).
+const ARRIVAL_DEFAULTS = {frame: {frame_rate_hz: 30, frame_bytes: 20000},
+    on_off: {on_mean_s: 1, off_mean_s: 1.35, interval_s: .02}, file_session: {file_bytes: 500000, reading_mean_s: 1}};
+// A preset named like a basic profile (mMTC) gets its source in the name.
+const allPresets = () => ({...trafficOptions.profiles, ...Object.fromEntries(Object.entries(trafficOptions.presets)
+    .map(([name, preset]) => [name in trafficOptions.profiles ? `${name} · M.2412 (${preset.payload_bytes} B)` : name, preset]))});
+// Drop every field that depends on the arrival (the backend rejects the ones that do not apply).
+function clearArrivalFields(group) {
+    for (const key of Object.values(trafficOptions.arrival_fields).flat()) delete group[key];
+    delete group.interval_s;
+}
 // The preset a group still matches, or "" once it has been edited.
-const profileOf = group => Object.keys(trafficOptions.profiles).find(name =>
-    !group.size && PROFILE_KEYS.every(key => group[key] === trafficOptions.profiles[name][key])) ?? "";
+const profileOf = group => Object.entries(allPresets()).find(([, preset]) =>
+    !group.size && Object.entries(preset).every(([key, value]) => group[key] === value) &&
+    [...Object.values(trafficOptions.arrival_fields).flat(), "interval_s", "deadline_s"]
+        .every(key => key in preset || !(key in group)))?.[0] ?? "";
+// Mean offered bit rate of one UE of the group, or NaN when it cannot be stated.
+function offeredRate(item) {
+    const bits = 8 * item.payload_bytes;
+    switch (item.arrival) {
+    case "full_buffer": return 8 * draft.carrier.bandwidth_hz;
+    case "frame": return item.frame_rate_hz * item.frame_bytes * 8;
+    case "on_off": return item.on_mean_s / (item.on_mean_s + item.off_mean_s) * bits / item.interval_s;
+    case "file_session": {
+        const burst = Math.ceil(item.file_bytes / item.payload_bytes) * (item.packet_spacing_s ?? 1e-6);
+        return item.file_bytes * 8 / (burst + item.reading_mean_s);
+    }
+    default: return bits / (trafficOptions.interval_arrivals.includes(item.arrival) ? item.interval_s : item.stop_s - item.start_s);
+    }
+}
 function renderTraffic(panel) {
     panel.replaceChildren();
     element("h2", "Traffic profiles", panel);
@@ -232,9 +258,7 @@ function renderTraffic(panel) {
             button.setAttribute("aria-pressed", index === activeGroup);
             button.dataset.g = index % 6;
             button.onclick = () => { activeGroup = index; renderEditor(); };
-            const rate = item.arrival === "full_buffer" ? 8 * draft.carrier.bandwidth_hz :
-                8 * item.payload_bytes / (trafficOptions.interval_arrivals.includes(item.arrival)
-                    ? item.interval_s : item.stop_s - item.start_s);
+            const rate = offeredRate(item);
             const load = rate * item.ue_count * (item.direction === "both" ? 2 : 1);
             const offered = Number.isFinite(load) && load > 0 ? `${(load / 1000).toLocaleString()} kbit/s` : "—";
             const size = item.size ? `${item.payload_bytes} B mean` : `${item.payload_bytes} B`;
@@ -248,21 +272,54 @@ function renderTraffic(panel) {
     summarize();
     field(box, "Name", group, "name", null, summarize);
     const type = {name: profileOf(group)};
-    typeSelect = field(box, "Traffic type", type, "name", ["", ...Object.keys(trafficOptions.profiles)], () => {
+    typeSelect = field(box, "Traffic type", type, "name", ["", ...Object.keys(allPresets())], () => {
         if (!type.name) return;
-        delete group.deadline_s;
-        delete group.size;
-        Object.assign(group, trafficOptions.profiles[type.name]);
+        for (const key of ["deadline_s", "size", "target"]) delete group[key];
+        clearArrivalFields(group);
+        Object.assign(group, structuredClone(allPresets()[type.name]));
         refresh();
     });
     typeSelect.options[0].text = "Custom";
+    const basic = Object.keys(trafficOptions.profiles);
+    for (const [label, test] of [["Basic", n => basic.includes(n)], ["Standards presets", n => !basic.includes(n)]]) {
+        const optgroup = element("optgroup", "", typeSelect);
+        optgroup.label = label;
+        for (const option of [...typeSelect.options].slice(1)) if (test(option.value)) optgroup.append(option);
+    }
+    typeSelect.value = type.name;
     field(box, "Direction", group, "direction", trafficOptions.directions, summarize);
-    field(box, "Arrivals", group, "arrival", trafficOptions.arrivals, () => {
-        if (trafficOptions.interval_arrivals.includes(group.arrival)) group.interval_s ??= 0.02;
+    const arrivals = field(box, "Arrivals", group, "arrival", trafficOptions.arrivals, () => {
+        clearArrivalFields(group);
+        if (trafficOptions.interval_arrivals.includes(group.arrival)) group.interval_s = .02;
+        Object.assign(group, ARRIVAL_DEFAULTS[group.arrival]);
         refresh();
     });
+    const kinds = [["Basic", ["periodic", "poisson"]], ["Bursty", ["frame", "on_off", "file_session"]],
+        ["Special", ["uniform", "beta", "full_buffer"]]];
+    for (const [label, names] of kinds) {
+        const optgroup = element("optgroup", "", arrivals);
+        optgroup.label = label;
+        for (const option of [...arrivals.options].filter(o => names.includes(o.value))) optgroup.append(option);
+    }
+    arrivals.value = group.arrival;
+    const ms = .001;
     if (trafficOptions.interval_arrivals.includes(group.arrival))
-        field(box, "Mean interval (ms)", group, "interval_s", null, summarize, .001);
+        field(box, "Mean interval (ms)", group, "interval_s", null, summarize, ms);
+    if (group.arrival === "frame") {
+        field(box, "Frame rate (Hz)", group, "frame_rate_hz", null, summarize);
+        field(box, "Mean frame size (bytes)", group, "frame_bytes", null, summarize);
+    } else if (group.arrival === "on_off") {
+        field(box, "Mean talk period (ms)", group, "on_mean_s", null, summarize, ms);
+        field(box, "Mean silence (ms)", group, "off_mean_s", null, summarize, ms);
+        field(box, "Packet interval while talking (ms)", group, "interval_s", null, summarize, ms);
+        const process = {value: group.packet_process ?? "periodic"};
+        field(box, "Packet process", process, "value", ["periodic", "poisson"], () => {
+            if (process.value === "periodic") delete group.packet_process; else group.packet_process = process.value;
+        });
+    } else if (group.arrival === "file_session") {
+        field(box, "File size (bytes)", group, "file_bytes", null, summarize);
+        field(box, "Mean reading time (ms)", group, "reading_mean_s", null, summarize, ms);
+    }
     const kind = {value: group.size?.distribution ?? "fixed"};
     field(box, "Packet size", kind, "value", SIZE_KINDS, () => {
         const mean = group.payload_bytes;
@@ -279,16 +336,68 @@ function renderTraffic(panel) {
         if (group.size.distribution === "normal")
             field(box, "Standard deviation (bytes)", group.size, "stddev_bytes", null, summarize);
     }
-    field(box, "Start (s)", group, "start_s", null, summarize);
-    field(box, "Stop (s)", group, "stop_s", null, summarize);
+    const advanced = {frame: [["Frame size SD (ratio)", "frame_size_stddev_ratio", .105, 1], ["Smallest frame (ratio)", "frame_size_min_ratio", .5, 1],
+        ["Largest frame (ratio)", "frame_size_max_ratio", 1.5, 1], ["Jitter SD (ms)", "jitter_stddev_s", .002, ms],
+        ["Jitter bound (ms, 0 = off)", "jitter_bound_s", .004, ms], ["Packet spacing (ms)", "packet_spacing_s", 1e-6, ms]],
+        file_session: [["Packet spacing (ms)", "packet_spacing_s", 1e-6, ms]]}[group.arrival];
+    // Timing is rarely changed (the default is the whole run), so it lives under Advanced with the tuning fields.
+    const details = element("details", "", box);
+    element("summary", "Advanced (timing and tuning)", details);
+    for (const [title, key, fallback, scale] of advanced ?? []) {
+        // Show the default without storing it; only an edit writes the key.
+        const view = {[key]: group[key] ?? fallback};
+        field(details, title, view, key, null, () => { group[key] = view[key]; summarize(); }, scale);
+    }
+    field(details, "Start (s)", group, "start_s", null, summarize);
+    field(details, "Stop (s)", group, "stop_s", null, summarize);
+    // Deadline and pass/fail requirements are optional and share one collapsed block, open when already used.
+    const req = element("details", "", box);
+    const reqSummary = element("summary", "Requirements (optional)", req);
+    // Remember only the user's own clicks (the toggle event also fires for automatic changes).
+    reqSummary.onclick = () => { requirementsOpen = !req.open; };
+    // Closed unless the user opened it or the group has pass/fail requirements. A preset's own deadline does not count.
+    req.open = requirementsOpen ?? !!group.target;
+    let onTime;
     const deadline = {value: group.deadline_s};
-    const optional = field(box, "Deadline (ms, optional)", deadline, "value", null, () => {
+    const optional = field(req, "Deadline (ms)", deadline, "value", null, () => {
         if (Number.isFinite(deadline.value)) group.deadline_s = deadline.value;
-        else delete group.deadline_s;
+        else {
+            delete group.deadline_s;
+            if (group.target) {
+                delete group.target.deadline_success_min;
+                if (!Object.keys(group.target).length) delete group.target;
+            }
+        }
         summarize();
+        if (onTime) {
+            onTime.disabled = group.deadline_s == null;
+            if (onTime.disabled) onTime.value = "";
+        }
     }, .001);
     optional.type = "number";
     optional.required = false;
+    // Optional pass/fail requirements. An empty input drops its key, and no keys drops `target`.
+    const setTarget = (key, input, scale) => {
+        const value = input.value === "" ? NaN : input.valueAsNumber * scale;
+        const target = {...group.target};
+        if (Number.isFinite(value)) target[key] = value; else delete target[key];
+        if (Object.keys(target).length) group.target = target; else delete group.target;
+        checkpoint();
+    };
+    const requirement = (title, key, scale, max) => {
+        const label = element("label", title, req);
+        const input = element("input", "", label);
+        input.type = "number"; input.step = "any"; input.min = "0"; if (max) input.max = max;
+        input.placeholder = "none";
+        if (group.target?.[key] != null) input.value = group.target[key] / scale;
+        input.oninput = () => setTarget(key, input, scale);
+        return input;
+    };
+    requirement("Delivery ratio at least (0 to 1)", "delivery_ratio_min", 1, 1);
+    onTime = requirement("Deadline success at least (0 to 1)", "deadline_success_min", 1, 1);
+    onTime.disabled = group.deadline_s == null;
+    onTime.title = onTime.disabled ? "Set a deadline first" : "";
+    requirement("99th percentile delay at most (ms)", "delay_p99_max_s", .001);
 
     const picker = element("div", "", box);
     picker.className = "ue-picker";
@@ -665,9 +774,22 @@ function renderSettings() {
     bandwidth.step = bandwidth.min = "0.18";
     bandwidth.max = "49.14";
     const blocks = element("p", "", carrier);
+    // numerology_index is optional: absent means 0, and writing 0 back would change trace manifests.
+    const numerology = {value: draft.carrier.numerology_index ?? 0};
+    const spacing = field(carrier, "Numerology (subcarrier spacing)", numerology, "value", [0, 1, 2], () => {
+        if (Number(numerology.value)) draft.carrier.numerology_index = Number(numerology.value);
+        else delete draft.carrier.numerology_index;
+        showBlocks();
+        draw();
+    });
+    for (const option of spacing.options) option.text = `${option.value} · ${15 << option.value} kHz · ${1 / (1 << option.value)} ms slot`;
+    spacing.value = numerology.value;
     const showBlocks = () => {
-        const count = draft.carrier.bandwidth_hz / 180000;
-        blocks.textContent = Number.isInteger(count) ? `${count} resource blocks` : "Choose a whole number of resource blocks.";
+        const width = 180000 << (draft.carrier.numerology_index ?? 0);
+        const count = draft.carrier.bandwidth_hz / width;
+        blocks.className = Number.isInteger(count) ? "" : "warning";
+        blocks.textContent = Number.isInteger(count) ? `${count} resource blocks of ${width / 1000} kHz` :
+            `Bandwidth must be a multiple of ${width / 1000} kHz (180 kHz x 2^${draft.carrier.numerology_index ?? 0}).`;
     };
     bandwidth.addEventListener("input", showBlocks);
     showBlocks();
@@ -1113,6 +1235,7 @@ function showTraffic(groups) {
     for (const title of ["Group", "Delivered", "Goodput", "Delay p50 / p99", "In deadline"])
         element("th", title, head).scope = "col";
     const body = element("tbody", "", table);
+    const checks = element("div", "", by("summary"));
     const show = (value, scale, digits, unit) => value == null ? "–" : (value * scale).toFixed(digits) + unit;
     for (const group of groups) {
         const row = element("tr", "", body);
@@ -1122,6 +1245,48 @@ function showTraffic(groups) {
             show(group.goodput_bps, 1e-3, 1, " kbit/s"),
             `${show(group.delay_p50_s, 1e3, 2, "")} / ${show(group.delay_p99_s, 1e3, 2, " ms")}`,
             show(group.deadline_success_ratio, 100, 1, "%")]) element("td", text, row);
+        if (group.pass == null && !group.checks?.length) continue;
+        const badge = element("strong", group.pass === true ? "PASS" : group.pass === false ? "FAIL" : "N/A", row.firstChild);
+        badge.className = "badge " + (group.pass === true ? "pass" : group.pass === false ? "fail" : "na");
+        const cell = element("div", "", checks);
+        element("h5", `${group.name} ${group.direction}`, cell);
+        for (const check of group.checks ?? []) {
+            const ms = check.name.endsWith("_s");
+            const fmt = value => value == null ? "–" : ms ? (value * 1e3).toFixed(2) + " ms" : Number(value).toFixed(4);
+            const at_least = check.name.endsWith("_min");
+            element("div", `${check.pass === false ? "✗" : check.pass ? "✓" : "?"} ${check.name}: ${at_least ? "≥" : "≤"} ${fmt(check.required)}, observed ${fmt(check.observed)}`, cell)
+                .className = "check";
+        }
+        if (group.evidence_sufficient === false)
+            element("div", `Not enough packets for this claim: ${group.packets_sent} sent, about ${group.evidence_packets_needed} needed.`, cell)
+                .className = "check warning";
+    }
+    showTrafficSummary().catch(report);
+}
+// Across-seed mean +- 95% CI per group, present for multi-seed runs.
+async function showTrafficSummary() {
+    const token = generation, id = run.status.run_id;
+    if (run.scenario.seeds.length < 2) return;
+    const data = await api(`/api/runs/${id}/traffic_summary`);
+    if (!data || token !== generation) return;
+    const table = element("table", "", by("summary"));
+    element("caption", `Across ${data.n_seeds} seeds, mean ± 95% CI`, table);
+    const columns = [["delivery_ratio", "Delivery", 100, 1, "%"], ["deadline_success_ratio", "In deadline", 100, 1, "%"],
+        ["delay_p95_s", "Delay p95", 1e3, 2, " ms"], ["delay_p99_s", "Delay p99", 1e3, 2, " ms"],
+        ["goodput_bps", "Goodput", 1e-3, 1, " kbit/s"]].filter(([key]) => data.classes.some(c => c.fields[key]?.n));
+    const head = element("tr", "", element("thead", "", table));
+    element("th", "", head);
+    for (const cls of data.classes) element("th", `${cls.name} ${cls.direction}`, head).scope = "col";
+    const body = element("tbody", "", table);
+    const rows = [...columns.map(c => [c[1], cls => {
+        const f = cls.fields[c[0]];
+        return !f?.n ? "–" : (f.mean * c[2]).toFixed(c[3]) + (f.ci95_half_width == null ? "" :
+            " ± " + (f.ci95_half_width * c[2]).toFixed(c[3])) + c[4];
+    }]), ["Seeds passing", cls => { const p = cls.fields.pass; return p?.n ? `${Math.round(p.pass_fraction * p.n)}/${p.n}` : "–"; }]];
+    for (const [title, value] of rows) {
+        const row = element("tr", "", body);
+        element("th", title, row).scope = "row";
+        for (const cls of data.classes) element("td", value(cls), row);
     }
 }
 async function readSeed() {
