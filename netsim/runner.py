@@ -6,12 +6,13 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from .results import normalize
+from .results import export_filter, normalize
 from .scenario import INTERFERENCE_METRICS, MODEL, canonical, digest, ini, resolve
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
@@ -23,10 +24,21 @@ def publish(path, value):
     temporary.replace(path)
 
 
+class _Stop:
+    """A cancel marker that also reports True once a sibling seed has failed."""
+
+    def __init__(self, cancelled, abort):
+        self.cancelled, self.abort = cancelled, abort
+
+    def exists(self):
+        return self.cancelled.exists() or self.abort.is_set()
+
+
 class Runner:
-    def __init__(self, root="runs", build="build/native/build.json", *, workers=2, timeout_s=300):
-        if workers <= 0 or timeout_s <= 0:
-            raise ValueError("Worker count and timeout must be positive")
+    def __init__(self, root="runs", build="build/native/build.json", *, workers=2, timeout_s=300, seed_workers=1):
+        if workers <= 0 or timeout_s <= 0 or seed_workers <= 0:
+            raise ValueError("Worker count, seed worker count and timeout must be positive")
+        self.seed_workers = seed_workers
         self.root = Path(root).resolve()
         self.build_path = Path(build).resolve()
         self.timeout_s = timeout_s
@@ -194,8 +206,13 @@ class Runner:
             env[build.get("library_path_env", "LD_LIBRARY_PATH")] = os.pathsep.join(build["library_paths"])
             ned_paths = os.pathsep.join([str(path / "inputs"), *build["ned_paths"]])
             lib_args = [arg for library in build["libraries"] for arg in ("-l", library)]
-            for seed in scenario["seeds"]:
-                if cancelled.exists():
+            base_env = env
+            abort = threading.Event()
+            stop = _Stop(cancelled, abort)
+
+            def run_seed(seed):
+                env = base_env.copy()
+                if stop.exists():
                     raise RuntimeError("Cancelled")
                 attempt = path / str(seed)
                 entry = {"seed": seed, "directory": str(seed)}
@@ -211,14 +228,15 @@ class Runner:
                 args = [build["opp_run"], "-u", "Cmdenv", "-n", ned_paths, *lib_args,
                         "-f", "omnetpp.ini", "-c", "General"]
                 started = time.monotonic()
-                self._process(args, attempt, attempt / "simulation.log", env, cancelled)
+                self._process(args, attempt, attempt / "simulation.log", env, stop)
                 entry["simulation_wall_s"] = time.monotonic() - started
                 raw = [name for name in ("native.sca", "native.vec") if (attempt / name).is_file()]
                 if "native.sca" not in raw or not (attempt / "native.sca").stat().st_size:
                     raise RuntimeError("Missing native scalar results")
                 started = time.monotonic()
-                self._process([build["scavetool"], "export", "-F", "CSV-R", "-o", "raw.csv", *raw],
-                              attempt, attempt / "export.log", env, cancelled)
+                self._process([build["scavetool"], "export", "-F", "CSV-R", "-f", export_filter(scenario),
+                               "-o", "raw.csv", *raw],
+                              attempt, attempt / "export.log", env, stop)
                 entry["unavailable_metrics"] = normalize(
                     attempt / "raw.csv", attempt / "metrics.csv", run_id, seed, scenario,
                     attempt / "radio.csv", attempt / "interference.csv")
@@ -230,7 +248,33 @@ class Runner:
                 entry["results_wall_s"] = time.monotonic() - started
                 if scenario["channel"]["type"] != "builtin" and not (attempt / "radio.csv").stat().st_size:
                     raise RuntimeError("No radio observations from the trace adapter")
+
+            seeds = scenario["seeds"]
+            try:
+                if self.seed_workers == 1 or len(seeds) == 1:
+                    for seed in seeds:
+                        run_seed(seed)
+                else:
+                    first = None
+                    with ThreadPoolExecutor(max_workers=min(self.seed_workers, len(seeds))) as seed_pool:
+                        for future in as_completed([seed_pool.submit(run_seed, seed) for seed in seeds]):
+                            try:
+                                future.result()
+                            except Exception as error:
+                                if first is None:
+                                    first = error
+                                    abort.set()  # stop the other seeds; the first failure is the one reported
+                    if first is not None:
+                        raise first
+            finally:
+                attempts.sort(key=lambda entry: seeds.index(entry["seed"]))
             state = "cancelled" if cancelled.exists() else "succeeded"
+            if state == "succeeded" and "traffic_groups" in scenario:
+                from .traffic_summary import summarize_seeds
+                files = [path / str(seed) / "traffic.json" for seed in seeds]
+                if all(file.is_file() for file in files):
+                    publish(path / "traffic_summary.json", summarize_seeds(
+                        {seed: json.loads(file.read_text()) for seed, file in zip(seeds, files)}))
         except Exception as error:
             manifest["error"] = str(error)
             if cancelled.exists():
@@ -240,5 +284,7 @@ class Runner:
             str(file.relative_to(path)): digest(file)
             for item in attempts for file in (path / item["directory"]).iterdir() if file.is_file()
         }
+        if (path / "traffic_summary.json").is_file() and state == "succeeded":
+            manifest["outputs"]["traffic_summary.json"] = digest(path / "traffic_summary.json")
         publish(path / "manifest.json", manifest)
         publish(path / "status.json", {"run_id": run_id, "state": state})

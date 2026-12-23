@@ -13,6 +13,17 @@ COLUMNS = ["run_id", "seed", "entity_id", "peer_id", "metric", "time_ns", "value
 csv.field_size_limit(sys.maxsize)
 
 
+def export_filter(scenario):
+    """scavetool filter selecting only the statistics that normalize and summarize read.
+
+    An unfiltered export of every module's statistics is 159 MB at 400 UEs and takes four times as long.
+    """
+    names = {METRICS[key][0] for key in scenario["metrics"]}
+    if "traffic_groups" in scenario:
+        names |= {"packetSent:vector(packetBytes)", "packetReceived:vector(packetBytes)", "endToEndDelay:vector"}
+    return " OR ".join(f'name =~ "{name}"' for name in sorted(names))
+
+
 def normalize(export, output, run_id, seed, scenario, radio=None, interference=None):
     found = set()
     senders, sinks = {}, {}

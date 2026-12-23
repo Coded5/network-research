@@ -133,12 +133,16 @@ def resolve(scenario):
         integer(seed, 0, 2**31 - 1)
     if len(set(s["seeds"])) != len(s["seeds"]):
         raise ValueError("Duplicate seed")
-    c = fields(s["carrier"], {}, ("id", "frequency_hz", "bandwidth_hz"))
+    # The default is validated but never written back: trace manifests embed the carrier and must keep matching.
+    c = fields(s["carrier"], {"numerology_index": 0}, ("id", "frequency_hz", "bandwidth_hz"))
+    integer(c["numerology_index"], 0, 2)
     identifier(c["id"])
     integer(c["frequency_hz"], 400_000_000, 6_000_000_000)
     integer(c["bandwidth_hz"], 180_000, 49_140_000)
     if c["bandwidth_hz"] % 180_000:
         raise ValueError("Bandwidth must be a multiple of 180 kHz")
+    if c["bandwidth_hz"] % (180_000 << c["numerology_index"]):
+        raise ValueError("Bandwidth must be a multiple of one resource block (180 kHz x 2^numerology_index)")
     ids = set()
     for group in ("cells", "ues"):
         nodes = s[group]
@@ -282,18 +286,26 @@ def ini(s, seed):
     cells = {cell["id"]: i + 1 for i, cell in enumerate(s["cells"])}
     handover = s["association"] == "handover"
     flag = str(handover).lower()
-    bands = carrier["bandwidth_hz"] // 180_000
+    numerology = carrier.get("numerology_index", 0)
+    bands = carrier["bandwidth_hz"] // (180_000 << numerology)
     lines = [
         "[General]", "network = Reference", "simtime-resolution = ns",
         f"sim-time-limit = {seconds(s['duration_ns'])}", f"seed-set = {seed}",
         'output-scalar-file = native.sca', 'output-vector-file = native.vec',
-        "**.vector-recording = true",
+        # Record only the vectors normalize and summarize read; all vectors are three times the size and 10% slower.
+        # The first matching INI entry wins, so the catch-all comes last.
+        "**.endToEndDelay:vector.vector-recording = true",
+        "**.packetSent:vector(packetBytes).vector-recording = true",
+        "**.packetReceived:vector(packetBytes).vector-recording = true",
+        "**.servingCell:vector.vector-recording = true", "**.rcvdSinrDl:vector.vector-recording = true",
+        "**.vector-recording = false",
         "**.servingCell.result-recording-modes = +vector",
         "**.rcvdSinrDl.result-recording-modes = +vector",
         f"*.numCells = {len(cells)}", f"*.numUes = {len(s['ues'])}",
         "*.carrierAggregation.numComponentCarriers = 1",
         f"*.carrierAggregation.componentCarrier[0].carrierFrequency = {carrier['frequency_hz']}Hz",
         f"*.carrierAggregation.componentCarrier[0].numBands = {bands}",
+        f"*.carrierAggregation.componentCarrier[0].numerologyIndex = {numerology}",
         f"**.numBands = {bands}", "**.mobility.initFromDisplayString = false",
         "**.mobility.constraintAreaMinX = -1000000m", "**.mobility.constraintAreaMaxX = 1000000m",
         "**.mobility.constraintAreaMinY = -1000000m", "**.mobility.constraintAreaMaxY = 1000000m",

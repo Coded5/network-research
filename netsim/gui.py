@@ -11,7 +11,7 @@ from .obstacles import MATERIALS
 from .runner import TERMINAL
 from .scenario import DEFAULT_INTERFERENCE_W, DEFAULT_RICIAN_K_DB, INTERFERENCE_MODELS, METRICS
 from .topology import CELL_CLASSES, generate_topology, list_templates
-from .traffic import ARRIVALS, DIRECTIONS, INTERVAL_ARRIVALS, PROFILES
+from .traffic import ARRIVAL_FIELDS, ARRIVALS, DIRECTIONS, INTERVAL_ARRIVALS, PRESETS, PROFILES
 
 ASSETS = Path(__file__).with_name("gui_assets")
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -67,7 +67,8 @@ def handler(runner, workspace):
                         "materials": MATERIALS,
                         "metrics": list(METRICS),
                         "traffic": {"profiles": PROFILES, "directions": DIRECTIONS, "arrivals": ARRIVALS,
-                                    "interval_arrivals": INTERVAL_ARRIVALS},
+                                    "interval_arrivals": INTERVAL_ARRIVALS, "presets": PRESETS,
+                                    "arrival_fields": {k: sorted(v) for k, v in ARRIVAL_FIELDS.items()}},
                         "interference_models": list(INTERFERENCE_MODELS),
                         "interference_defaults": {"constant_w": DEFAULT_INTERFERENCE_W, "k_db": DEFAULT_RICIAN_K_DB},
                         "cell_classes": CELL_CLASSES,
@@ -110,7 +111,7 @@ def handler(runner, workspace):
                 if not runner.build_path.is_file():
                     raise ValueError("Build manifest is missing. Run make cpp first.")
                 return {"run_id": runner.submit(scenario)}
-            match = re.fullmatch(r"/api/runs/([a-f0-9]{32})(?:/(cancel))?", path)
+            match = re.fullmatch(r"/api/runs/([a-f0-9]{32})(?:/(cancel|traffic_summary))?", path)
             if not match:
                 match = re.fullmatch(r"/api/runs/([a-f0-9]{32})/(\d+)/(metrics|log)", path)
             if not match:
@@ -130,6 +131,9 @@ def handler(runner, workspace):
                 return runner.cancel(run_id)
             if write:
                 raise ValueError("Unknown write action")
+            if parts == ["traffic_summary"]:
+                file = artifact("traffic_summary.json")
+                return json.loads(file.read_text()) if state["state"] == "succeeded" and file.is_file() else None
             scenario = json.loads(artifact("scenario.json").read_text())
             if len(parts) == 2:
                 seed, kind = parts

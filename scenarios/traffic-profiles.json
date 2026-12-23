@@ -85,7 +85,7 @@
       "name": "mMTC",
       "ue_count": 1,
       "direction": "uplink",
-      "payload_bytes": 100,
+      "payload_bytes": 32,
       "arrival": "periodic",
       "interval_s": 2,
       "start_s": 0.1,

@@ -159,30 +159,84 @@ function field(parent, title, object, key, choices, redraw = draw, scale = 1) {
     }
     return input;
 }
-// Groups claim UEs in list order.
-const groupOf = (groups, index) => groups.find(group => (index -= group.ue_count) < 0);
+// Traffic groups name their UEs in ue_ids once the traffic page has been used. Older scenarios have groups
+// that claim UEs in list order, which membership() turns into the same lists.
+function membership(groups, ues) {
+    if (groups.every(group => group.ue_ids)) return groups.map(group => group.ue_ids);
+    let first = 0;
+    return groups.map(group => ues.slice(first, first += group.ue_count).map(ue => ue.id));
+}
+function nameMembers(groups, ues) {
+    membership(groups, ues).forEach((ids, i) => { groups[i].ue_ids = [...ids]; groups[i].ue_count = ids.length; });
+}
+function groupLookup(groups, ues) {
+    const lookup = new Map();
+    membership(groups, ues).forEach((ids, i) => ids.forEach(id => lookup.set(id, groups[i])));
+    return lookup;
+}
+// Move UEs into target. Groups left without UEs are removed.
+function moveUes(groups, ids, target) {
+    const moving = new Set(ids);
+    for (const group of groups) {
+        group.ue_ids = group.ue_ids.filter(id => !moving.has(id));
+        group.ue_count = group.ue_ids.length;
+    }
+    target.ue_ids.push(...ids);
+    target.ue_count = target.ue_ids.length;
+    for (let i = groups.length - 1; i >= 0; i--) if (!groups[i].ue_count) groups.splice(i, 1);
+}
+let ueFilter = "", dropCommit, requirementsOpen;
+const SIZE_KINDS = ["fixed", "uniform", "normal"];
+// Defaults for the required fields of each burst arrival (a preset-like starting point).
+const ARRIVAL_DEFAULTS = {frame: {frame_rate_hz: 30, frame_bytes: 20000},
+    on_off: {on_mean_s: 1, off_mean_s: 1.35, interval_s: .02}, file_session: {file_bytes: 500000, reading_mean_s: 1}};
+// A preset named like a basic profile (mMTC) gets its source in the name.
+const allPresets = () => ({...trafficOptions.profiles, ...Object.fromEntries(Object.entries(trafficOptions.presets)
+    .map(([name, preset]) => [name in trafficOptions.profiles ? `${name} · M.2412 (${preset.payload_bytes} B)` : name, preset]))});
+// Drop every field that depends on the arrival (the backend rejects the ones that do not apply).
+function clearArrivalFields(group) {
+    for (const key of Object.values(trafficOptions.arrival_fields).flat()) delete group[key];
+    delete group.interval_s;
+}
+// The preset a group still matches, or "" once it has been edited.
+const profileOf = group => Object.entries(allPresets()).find(([, preset]) =>
+    !group.size && Object.entries(preset).every(([key, value]) => group[key] === value) &&
+    [...Object.values(trafficOptions.arrival_fields).flat(), "interval_s", "deadline_s"]
+        .every(key => key in preset || !(key in group)))?.[0] ?? "";
+// Mean offered bit rate of one UE of the group, or NaN when it cannot be stated.
+function offeredRate(item) {
+    const bits = 8 * item.payload_bytes;
+    switch (item.arrival) {
+    case "full_buffer": return 8 * draft.carrier.bandwidth_hz;
+    case "frame": return item.frame_rate_hz * item.frame_bytes * 8;
+    case "on_off": return item.on_mean_s / (item.on_mean_s + item.off_mean_s) * bits / item.interval_s;
+    case "file_session": {
+        const burst = Math.ceil(item.file_bytes / item.payload_bytes) * (item.packet_spacing_s ?? 1e-6);
+        return item.file_bytes * 8 / (burst + item.reading_mean_s);
+    }
+    default: return bits / (trafficOptions.interval_arrivals.includes(item.arrival) ? item.interval_s : item.stop_s - item.start_s);
+    }
+}
 function renderTraffic(panel) {
     panel.replaceChildren();
     element("h2", "Traffic profiles", panel);
     const refresh = () => { checkpoint(); renderEditor(); };
-    const groups = draft.traffic_groups;
-    if (!groups) {
-        const box = element("fieldset", "", panel);
-        element("legend", "Periodic downlink", box);
-        element("p", "All UEs receive the same UDP traffic. Use groups for different profiles or uplink traffic.", box);
-        field(box, "Payload (bytes)", draft.traffic, "packet_bytes");
-        field(box, "Interval (ms)", draft.traffic, "interval_ns", null, draw, 1e6);
-        field(box, "Start (s)", draft.traffic, "start_ns", null, draw, 1e9);
-        field(box, "Stop (s)", draft.traffic, "stop_ns", null, draw, 1e9);
-        element("button", "Use traffic groups", panel).onclick = () => {
-            const t = draft.traffic;
-            draft.traffic_groups = [{name: "default", ue_count: draft.ues.length, direction: "downlink",
-                payload_bytes: t.packet_bytes, arrival: "poisson", interval_s: t.interval_ns / 1e9,
-                start_s: t.start_ns / 1e9, stop_s: t.stop_ns / 1e9}];
-            refresh();
-        };
-        return;
-    }
+    // Without groups the scenario has one periodic downlink profile for every UE. Edit it as an implicit
+    // group, which joins the scenario only once something changes, so looking never alters the scenario.
+    const implicit = !draft.traffic_groups;
+    const t = draft.traffic;
+    const groups = draft.traffic_groups ?? [{name: "default", ue_count: draft.ues.length, direction: "downlink",
+        payload_bytes: t.packet_bytes, arrival: "periodic", interval_s: t.interval_ns / 1e9,
+        start_s: t.start_ns / 1e9, stop_s: t.stop_ns / 1e9}];
+    let note;
+    const commit = () => { draft.traffic_groups ??= groups; note?.remove(); };
+    // The panel element is reused, so drop the previous render's listeners before adding this one's.
+    dropCommit?.();
+    for (const type of ["input", "change"]) panel.addEventListener(type, commit, {capture: true});
+    dropCommit = () => { for (const type of ["input", "change"]) panel.removeEventListener(type, commit, {capture: true}); };
+    if (implicit) note = element("p", `Every UE (${draft.ues.length}) currently shares this one profile. ` +
+        "Change anything here, or add a group, to turn it into traffic groups. Each UE then starts at a random offset within one interval.", panel);
+    nameMembers(groups, draft.ues);
     activeGroup = Math.min(activeGroup, groups.length - 1);
     const status = element("p", "", panel);
     const table = element("table", "", panel);
@@ -193,74 +247,254 @@ function renderTraffic(panel) {
     const box = element("fieldset", "", panel);
     const group = groups[activeGroup];
     const title = element("legend", group.name, box);
-    const members = element("p", "", box);
+    let typeSelect;
     function summarize() {
         title.textContent = group.name;
         body.replaceChildren();
-        let first = 0;
+        if (typeSelect) typeSelect.value = profileOf(group);
         groups.forEach((item, index) => {
             const row = element("tr", "", body);
             const button = element("button", item.name || "Unnamed", element("td", "", row));
             button.setAttribute("aria-pressed", index === activeGroup);
+            button.dataset.g = index % 6;
             button.onclick = () => { activeGroup = index; renderEditor(); };
-            const rate = item.arrival === "full_buffer" ? 8 * draft.carrier.bandwidth_hz :
-                8 * item.payload_bytes / (trafficOptions.interval_arrivals.includes(item.arrival)
-                    ? item.interval_s : item.stop_s - item.start_s);
+            const rate = offeredRate(item);
             const load = rate * item.ue_count * (item.direction === "both" ? 2 : 1);
             const offered = Number.isFinite(load) && load > 0 ? `${(load / 1000).toLocaleString()} kbit/s` : "—";
-            for (const text of [item.ue_count, item.direction, item.arrival, `${item.payload_bytes} B`, offered])
+            const size = item.size ? `${item.payload_bytes} B mean` : `${item.payload_bytes} B`;
+            for (const text of [item.ue_count, item.direction, item.arrival, size, offered])
                 element("td", text, row);
-            if (index === activeGroup) {
-                const ids = draft.ues.slice(first, first + item.ue_count).map(ue => ue.id);
-                members.textContent = "UEs: " + (ids.join(", ") || "none");
-            }
-            first += item.ue_count;
         });
-        status.textContent = `${first} of ${draft.ues.length} UEs assigned in scenario order.`;
-        status.classList.toggle("warning", first !== draft.ues.length);
-        if (first !== draft.ues.length) status.append(" Adjust counts to match the number of UEs.");
+        const assigned = groups.reduce((sum, item) => sum + item.ue_count, 0), idle = draft.ues.length - assigned;
+        status.textContent = `${assigned} of ${draft.ues.length} UEs send traffic in ${groups.length} group${groups.length === 1 ? "" : "s"}.` +
+            (idle ? ` ${idle} UE${idle === 1 ? " has" : "s have"} no traffic.` : "");
     }
     summarize();
     field(box, "Name", group, "name", null, summarize);
-    const preset = {name: ""};
-    field(box, "Apply preset", preset, "name", ["", ...Object.keys(trafficOptions.profiles)], () => {
-        delete group.deadline_s;
-        Object.assign(group, trafficOptions.profiles[preset.name]);
-        refresh();
-    }).options[0].text = "Choose a profile";
-    field(box, "Number of UEs", group, "ue_count", null, summarize).min = "1";
-    field(box, "Direction", group, "direction", trafficOptions.directions, summarize);
-    field(box, "Arrivals", group, "arrival", trafficOptions.arrivals, () => {
-        if (trafficOptions.interval_arrivals.includes(group.arrival)) group.interval_s ??= 0.02;
+    const type = {name: profileOf(group)};
+    typeSelect = field(box, "Traffic type", type, "name", ["", ...Object.keys(allPresets())], () => {
+        if (!type.name) return;
+        for (const key of ["deadline_s", "size", "target"]) delete group[key];
+        clearArrivalFields(group);
+        Object.assign(group, structuredClone(allPresets()[type.name]));
         refresh();
     });
-    field(box, "Payload (bytes)", group, "payload_bytes", null, summarize);
+    typeSelect.options[0].text = "Custom";
+    const basic = Object.keys(trafficOptions.profiles);
+    for (const [label, test] of [["Basic", n => basic.includes(n)], ["Standards presets", n => !basic.includes(n)]]) {
+        const optgroup = element("optgroup", "", typeSelect);
+        optgroup.label = label;
+        for (const option of [...typeSelect.options].slice(1)) if (test(option.value)) optgroup.append(option);
+    }
+    typeSelect.value = type.name;
+    field(box, "Direction", group, "direction", trafficOptions.directions, summarize);
+    const arrivals = field(box, "Arrivals", group, "arrival", trafficOptions.arrivals, () => {
+        clearArrivalFields(group);
+        if (trafficOptions.interval_arrivals.includes(group.arrival)) group.interval_s = .02;
+        Object.assign(group, ARRIVAL_DEFAULTS[group.arrival]);
+        refresh();
+    });
+    const kinds = [["Basic", ["periodic", "poisson"]], ["Bursty", ["frame", "on_off", "file_session"]],
+        ["Special", ["uniform", "beta", "full_buffer"]]];
+    for (const [label, names] of kinds) {
+        const optgroup = element("optgroup", "", arrivals);
+        optgroup.label = label;
+        for (const option of [...arrivals.options].filter(o => names.includes(o.value))) optgroup.append(option);
+    }
+    arrivals.value = group.arrival;
+    const ms = .001;
     if (trafficOptions.interval_arrivals.includes(group.arrival))
-        field(box, "Mean interval (ms)", group, "interval_s", null, summarize, .001);
-    field(box, "Start (s)", group, "start_s", null, summarize);
-    field(box, "Stop (s)", group, "stop_s", null, summarize);
+        field(box, "Mean interval (ms)", group, "interval_s", null, summarize, ms);
+    if (group.arrival === "frame") {
+        field(box, "Frame rate (Hz)", group, "frame_rate_hz", null, summarize);
+        field(box, "Mean frame size (bytes)", group, "frame_bytes", null, summarize);
+    } else if (group.arrival === "on_off") {
+        field(box, "Mean talk period (ms)", group, "on_mean_s", null, summarize, ms);
+        field(box, "Mean silence (ms)", group, "off_mean_s", null, summarize, ms);
+        field(box, "Packet interval while talking (ms)", group, "interval_s", null, summarize, ms);
+        const process = {value: group.packet_process ?? "periodic"};
+        field(box, "Packet process", process, "value", ["periodic", "poisson"], () => {
+            if (process.value === "periodic") delete group.packet_process; else group.packet_process = process.value;
+        });
+    } else if (group.arrival === "file_session") {
+        field(box, "File size (bytes)", group, "file_bytes", null, summarize);
+        field(box, "Mean reading time (ms)", group, "reading_mean_s", null, summarize, ms);
+    }
+    const kind = {value: group.size?.distribution ?? "fixed"};
+    field(box, "Packet size", kind, "value", SIZE_KINDS, () => {
+        const mean = group.payload_bytes;
+        if (kind.value === "fixed") delete group.size;
+        else group.size = {distribution: kind.value, min_bytes: Math.max(1, Math.round(mean * .5)),
+            max_bytes: Math.min(65507, Math.round(mean * 1.5)),
+            ...(kind.value === "normal" ? {stddev_bytes: Math.max(1, Math.round(mean * .105))} : {})};
+        refresh();
+    });
+    field(box, kind.value === "fixed" ? "Payload (bytes)" : "Mean payload (bytes)", group, "payload_bytes", null, summarize);
+    if (group.size) {
+        field(box, "Smallest packet (bytes)", group.size, "min_bytes", null, summarize);
+        field(box, "Largest packet (bytes)", group.size, "max_bytes", null, summarize);
+        if (group.size.distribution === "normal")
+            field(box, "Standard deviation (bytes)", group.size, "stddev_bytes", null, summarize);
+    }
+    const advanced = {frame: [["Frame size SD (ratio)", "frame_size_stddev_ratio", .105, 1], ["Smallest frame (ratio)", "frame_size_min_ratio", .5, 1],
+        ["Largest frame (ratio)", "frame_size_max_ratio", 1.5, 1], ["Jitter SD (ms)", "jitter_stddev_s", .002, ms],
+        ["Jitter bound (ms, 0 = off)", "jitter_bound_s", .004, ms], ["Packet spacing (ms)", "packet_spacing_s", 1e-6, ms]],
+        file_session: [["Packet spacing (ms)", "packet_spacing_s", 1e-6, ms]]}[group.arrival];
+    // Timing is rarely changed (the default is the whole run), so it lives under Advanced with the tuning fields.
+    const details = element("details", "", box);
+    element("summary", "Advanced (timing and tuning)", details);
+    for (const [title, key, fallback, scale] of advanced ?? []) {
+        // Show the default without storing it; only an edit writes the key.
+        const view = {[key]: group[key] ?? fallback};
+        field(details, title, view, key, null, () => { group[key] = view[key]; summarize(); }, scale);
+    }
+    field(details, "Start (s)", group, "start_s", null, summarize);
+    field(details, "Stop (s)", group, "stop_s", null, summarize);
+    // Deadline and pass/fail requirements are optional and share one collapsed block, open when already used.
+    const req = element("details", "", box);
+    const reqSummary = element("summary", "Requirements (optional)", req);
+    // Remember only the user's own clicks (the toggle event also fires for automatic changes).
+    reqSummary.onclick = () => { requirementsOpen = !req.open; };
+    // Closed unless the user opened it or the group has pass/fail requirements. A preset's own deadline does not count.
+    req.open = requirementsOpen ?? !!group.target;
+    let onTime;
     const deadline = {value: group.deadline_s};
-    const optional = field(box, "Deadline (ms, optional)", deadline, "value", null, () => {
+    const optional = field(req, "Deadline (ms)", deadline, "value", null, () => {
         if (Number.isFinite(deadline.value)) group.deadline_s = deadline.value;
-        else delete group.deadline_s;
+        else {
+            delete group.deadline_s;
+            if (group.target) {
+                delete group.target.deadline_success_min;
+                if (!Object.keys(group.target).length) delete group.target;
+            }
+        }
+        summarize();
+        if (onTime) {
+            onTime.disabled = group.deadline_s == null;
+            if (onTime.disabled) onTime.value = "";
+        }
     }, .001);
     optional.type = "number";
     optional.required = false;
+    // Optional pass/fail requirements. An empty input drops its key, and no keys drops `target`.
+    const setTarget = (key, input, scale) => {
+        const value = input.value === "" ? NaN : input.valueAsNumber * scale;
+        const target = {...group.target};
+        if (Number.isFinite(value)) target[key] = value; else delete target[key];
+        if (Object.keys(target).length) group.target = target; else delete group.target;
+        checkpoint();
+    };
+    const requirement = (title, key, scale, max) => {
+        const label = element("label", title, req);
+        const input = element("input", "", label);
+        input.type = "number"; input.step = "any"; input.min = "0"; if (max) input.max = max;
+        input.placeholder = "none";
+        if (group.target?.[key] != null) input.value = group.target[key] / scale;
+        input.oninput = () => setTarget(key, input, scale);
+        return input;
+    };
+    requirement("Delivery ratio at least (0 to 1)", "delivery_ratio_min", 1, 1);
+    onTime = requirement("Deadline success at least (0 to 1)", "deadline_success_min", 1, 1);
+    onTime.disabled = group.deadline_s == null;
+    onTime.title = onTime.disabled ? "Set a deadline first" : "";
+    requirement("99th percentile delay at most (ms)", "delay_p99_max_s", .001);
+
+    const picker = element("div", "", box);
+    picker.className = "ue-picker";
+    const heading = element("h4", "", picker);
+    element("p", "Click a UE to add it to this group or take it out. A UE belongs to at most one group. UEs in no group send no traffic.", picker);
+    const search = element("input", "", picker);
+    search.type = "search";
+    search.placeholder = "Type to filter UEs by ID";
+    search.value = ueFilter;
+    const bar = element("div", "", picker);
+    bar.className = "chip-actions";
+    const addAll = element("button", "", bar), removeAll = element("button", "", bar);
+    const inTitle = element("h5", "", picker), inGrid = element("div", "", picker);
+    const outTitle = element("h5", "", picker), outGrid = element("div", "", picker);
+    inGrid.className = outGrid.className = "chips";
+    const matches = () => draft.ues.filter(ue => ue.id.toLowerCase().includes(search.value.trim().toLowerCase()));
+    // Change membership, then redraw only the picker unless the group list itself changed.
+    const apply = (change, message) => {
+        commit();
+        const before = groups.length;
+        change();
+        if (groups.length !== before) {
+            if (message) by("notice").textContent = message;
+            activeGroup = Math.max(0, groups.indexOf(group));
+            return refresh();
+        }
+        checkpoint(); summarize(); paint();
+    };
+    const add = ids => ids.length && apply(() => moveUes(groups, ids, group),
+        "A group that lost its last UE was removed.");
+    const remove = ids => {
+        if (!ids.length) return;
+        if (ids.length >= group.ue_ids.length) {
+            by("notice").textContent = "A group needs at least one UE. Remove the group instead.";
+            return;
+        }
+        apply(() => {
+            group.ue_ids = group.ue_ids.filter(id => !ids.includes(id));
+            group.ue_count = group.ue_ids.length;
+        });
+    };
+    function paint() {
+        const lookup = groupLookup(groups, draft.ues);
+        const shown = matches();
+        const inside = shown.filter(ue => lookup.get(ue.id) === group);
+        const outside = shown.filter(ue => lookup.get(ue.id) !== group);
+        heading.textContent = `UEs in this group: ${group.ue_count} of ${draft.ues.length}`;
+        inTitle.textContent = `In this group (${inside.length}${search.value ? " shown" : ""})`;
+        outTitle.textContent = `Not in this group (${outside.length}${search.value ? " shown" : ""})`;
+        addAll.textContent = `Add the ${outside.length} listed UEs`;
+        addAll.disabled = !outside.length;
+        addAll.onclick = () => add(outside.map(ue => ue.id));
+        removeAll.textContent = `Remove the ${inside.length} listed UEs`;
+        removeAll.disabled = !inside.length;
+        removeAll.onclick = () => remove(inside.map(ue => ue.id));
+        for (const [grid, list, isIn] of [[inGrid, inside, true], [outGrid, outside, false]]) {
+            grid.replaceChildren();
+            if (!list.length) element("span", search.value ? "No UE matches." : "None.", grid).className = "none";
+            for (const ue of list) {
+                const owner = lookup.get(ue.id);
+                const chip = element("button", ue.id, grid);
+                if (owner) chip.dataset.g = groups.indexOf(owner) % 6;
+                chip.setAttribute("aria-pressed", isIn);
+                chip.title = isIn ? `${ue.id}: click to take it out of ${group.name}`
+                    : `${ue.id}: ${owner ? "now in " + owner.name : "no traffic"}. Click to add it to ${group.name}`;
+                chip.onclick = () => isIn ? remove([ue.id]) : add([ue.id]);
+            }
+        }
+    }
+    search.oninput = () => { ueFilter = search.value; paint(); };
+    search.onkeydown = event => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        const first = [...outGrid.querySelectorAll("button")];
+        if (first.length === 1) first[0].click();
+    };
+    paint();
+
     if (groups.length > 1) element("button", "Remove group", box).onclick = () => {
+        // Its UEs stop sending traffic. Add them to another group from that group's page.
         groups.splice(activeGroup, 1);
-        groups[Math.max(0, activeGroup - 1)].ue_count += group.ue_count;
         refresh();
     };
     element("button", "Add traffic group", panel).onclick = () => {
-        const donor = groups.findLast(group => group.ue_count > 1);
-        if (!donor) {
+        commit();
+        const taken = new Set(groups.flatMap(item => item.ue_ids));
+        const idle = draft.ues.find(ue => !taken.has(ue.id));
+        const donor = groups.findLast(item => item.ue_count > 1);
+        if (!idle && !donor) {
             by("notice").textContent = "Each group needs a UE. Add a UE first.";
             return;
         }
-        donor.ue_count--;
+        const moved = idle ? idle.id : donor.ue_ids.pop();
+        if (!idle) donor.ue_count--;
         let i = 1;
-        while (groups.some(group => group.name === "group" + i)) i++;
-        groups.push({...groups.at(-1), name: "group" + i, ue_count: 1});
+        while (groups.some(item => item.name === "group" + i)) i++;
+        groups.push({...structuredClone(groups.at(-1)), name: "group" + i, ue_count: 1, ue_ids: [moved]});
         activeGroup = groups.length - 1;
         refresh();
     };
@@ -392,6 +626,9 @@ function renderEditor() {
                     draft.x2_links = draft.x2_links.map(pair => pair.map(id => id === old ? node.id : id));
                 }
             }
+            if (!isCell) draft.traffic_groups?.forEach(item => {
+                if (item.ue_ids) item.ue_ids = item.ue_ids.map(id => id === old ? node.id : id);
+            });
             old = node.id;
             renderObjects(); draw();
         };
@@ -481,8 +718,13 @@ function removeSelected() {
         dependents.forEach(ue => ue.serving_cell = replacement);
     }
     if (!isCell && draft.traffic_groups) {
-        const groups = draft.traffic_groups, group = groupOf(groups, list.indexOf(node));
-        if (group && !--group.ue_count) groups.splice(groups.indexOf(group), 1);
+        const groups = draft.traffic_groups;
+        nameMembers(groups, draft.ues);
+        const group = groups.find(item => item.ue_ids.includes(node.id));
+        if (group) {
+            group.ue_ids = group.ue_ids.filter(id => id !== node.id);
+            if (!--group.ue_count) groups.splice(groups.indexOf(group), 1);
+        }
     }
     list.splice(list.indexOf(node), 1);
     if (isCell) {
@@ -532,9 +774,22 @@ function renderSettings() {
     bandwidth.step = bandwidth.min = "0.18";
     bandwidth.max = "49.14";
     const blocks = element("p", "", carrier);
+    // numerology_index is optional: absent means 0, and writing 0 back would change trace manifests.
+    const numerology = {value: draft.carrier.numerology_index ?? 0};
+    const spacing = field(carrier, "Numerology (subcarrier spacing)", numerology, "value", [0, 1, 2], () => {
+        if (Number(numerology.value)) draft.carrier.numerology_index = Number(numerology.value);
+        else delete draft.carrier.numerology_index;
+        showBlocks();
+        draw();
+    });
+    for (const option of spacing.options) option.text = `${option.value} · ${15 << option.value} kHz · ${1 / (1 << option.value)} ms slot`;
+    spacing.value = numerology.value;
     const showBlocks = () => {
-        const count = draft.carrier.bandwidth_hz / 180000;
-        blocks.textContent = Number.isInteger(count) ? `${count} resource blocks` : "Choose a whole number of resource blocks.";
+        const width = 180000 << (draft.carrier.numerology_index ?? 0);
+        const count = draft.carrier.bandwidth_hz / width;
+        blocks.className = Number.isInteger(count) ? "" : "warning";
+        blocks.textContent = Number.isInteger(count) ? `${count} resource blocks of ${width / 1000} kHz` :
+            `Bandwidth must be a multiple of ${width / 1000} kHz (180 kHz x 2^${draft.carrier.numerology_index ?? 0}).`;
     };
     bandwidth.addEventListener("input", showBlocks);
     showBlocks();
@@ -817,6 +1072,7 @@ function draw() {
         if (zoom > 2) ctx.fillText(cell.id, x + 10, y - 8);
     }
     const devices = scenario.ues.map(ue => xy(position(ue, clock)));
+    const groupByUe = scenario.traffic_groups && groupLookup(scenario.traffic_groups, scenario.ues);
     for (const [index, ue] of scenario.ues.entries()) {
         const [x, y] = devices[index];
         const compact = devices.length >= 20 || devices.some(([a, b], i) =>
@@ -827,7 +1083,7 @@ function draw() {
             });
         const color = run ? overlayColor(ue) : "#ffb865";
         if (!compact || (run ? by("device").value === ue.id : page === "builder" && selected === ue)) {
-            const group = scenario.traffic_groups && groupOf(scenario.traffic_groups, index);
+            const group = groupByUe?.get(ue.id);
             marker(ue, x, y, color, "ue", !run && group ? `${ue.id} (${group.name})` : ue.id);
             continue;
         }
@@ -928,7 +1184,11 @@ function addNode(cell, cellClass, [x, y]) {
     if (!cell) Object.assign(node, {velocity_mps: [0, 0, 0], serving_cell: draft.cells[0].id});
     else markCustomTopology();
     list.push(node);
-    if (!cell && draft.traffic_groups) draft.traffic_groups.at(-1).ue_count++;
+    if (!cell && draft.traffic_groups) {
+        const last = draft.traffic_groups.at(-1);
+        last.ue_count++;
+        last.ue_ids?.push(node.id);
+    }
     selected = node;
     by("search").value = "";
     checkpoint(); renderEditor(); draw();
@@ -975,6 +1235,7 @@ function showTraffic(groups) {
     for (const title of ["Group", "Delivered", "Goodput", "Delay p50 / p99", "In deadline"])
         element("th", title, head).scope = "col";
     const body = element("tbody", "", table);
+    const checks = element("div", "", by("summary"));
     const show = (value, scale, digits, unit) => value == null ? "–" : (value * scale).toFixed(digits) + unit;
     for (const group of groups) {
         const row = element("tr", "", body);
@@ -984,6 +1245,48 @@ function showTraffic(groups) {
             show(group.goodput_bps, 1e-3, 1, " kbit/s"),
             `${show(group.delay_p50_s, 1e3, 2, "")} / ${show(group.delay_p99_s, 1e3, 2, " ms")}`,
             show(group.deadline_success_ratio, 100, 1, "%")]) element("td", text, row);
+        if (group.pass == null && !group.checks?.length) continue;
+        const badge = element("strong", group.pass === true ? "PASS" : group.pass === false ? "FAIL" : "N/A", row.firstChild);
+        badge.className = "badge " + (group.pass === true ? "pass" : group.pass === false ? "fail" : "na");
+        const cell = element("div", "", checks);
+        element("h5", `${group.name} ${group.direction}`, cell);
+        for (const check of group.checks ?? []) {
+            const ms = check.name.endsWith("_s");
+            const fmt = value => value == null ? "–" : ms ? (value * 1e3).toFixed(2) + " ms" : Number(value).toFixed(4);
+            const at_least = check.name.endsWith("_min");
+            element("div", `${check.pass === false ? "✗" : check.pass ? "✓" : "?"} ${check.name}: ${at_least ? "≥" : "≤"} ${fmt(check.required)}, observed ${fmt(check.observed)}`, cell)
+                .className = "check";
+        }
+        if (group.evidence_sufficient === false)
+            element("div", `Not enough packets for this claim: ${group.packets_sent} sent, about ${group.evidence_packets_needed} needed.`, cell)
+                .className = "check warning";
+    }
+    showTrafficSummary().catch(report);
+}
+// Across-seed mean +- 95% CI per group, present for multi-seed runs.
+async function showTrafficSummary() {
+    const token = generation, id = run.status.run_id;
+    if (run.scenario.seeds.length < 2) return;
+    const data = await api(`/api/runs/${id}/traffic_summary`);
+    if (!data || token !== generation) return;
+    const table = element("table", "", by("summary"));
+    element("caption", `Across ${data.n_seeds} seeds, mean ± 95% CI`, table);
+    const columns = [["delivery_ratio", "Delivery", 100, 1, "%"], ["deadline_success_ratio", "In deadline", 100, 1, "%"],
+        ["delay_p95_s", "Delay p95", 1e3, 2, " ms"], ["delay_p99_s", "Delay p99", 1e3, 2, " ms"],
+        ["goodput_bps", "Goodput", 1e-3, 1, " kbit/s"]].filter(([key]) => data.classes.some(c => c.fields[key]?.n));
+    const head = element("tr", "", element("thead", "", table));
+    element("th", "", head);
+    for (const cls of data.classes) element("th", `${cls.name} ${cls.direction}`, head).scope = "col";
+    const body = element("tbody", "", table);
+    const rows = [...columns.map(c => [c[1], cls => {
+        const f = cls.fields[c[0]];
+        return !f?.n ? "–" : (f.mean * c[2]).toFixed(c[3]) + (f.ci95_half_width == null ? "" :
+            " ± " + (f.ci95_half_width * c[2]).toFixed(c[3])) + c[4];
+    }]), ["Seeds passing", cls => { const p = cls.fields.pass; return p?.n ? `${Math.round(p.pass_fraction * p.n)}/${p.n}` : "–"; }]];
+    for (const [title, value] of rows) {
+        const row = element("tr", "", body);
+        element("th", title, row).scope = "row";
+        for (const cls of data.classes) element("td", value(cls), row);
     }
 }
 async function readSeed() {

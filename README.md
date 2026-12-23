@@ -222,11 +222,82 @@ UE throughput. Measurement uses packets sent after `warmup_s` and before each
 source's stop time. Receives are included through the simulation horizon to allow
 drain time. Legacy `traffic` scenarios retain their deterministic starts.
 
+A group may carry a `target` object with any of `delivery_ratio_min`, `deadline_success_min`
+(needs the group's `deadline_s`) and `delay_p99_max_s`. `traffic.json` then adds, per class,
+the `checks` (required, observed, pass), an overall `pass` (null without a target or without
+packets) and, for ratios of 0.999 or more, `evidence_packets_needed` and `evidence_sufficient`.
+The packet count follows the zero-failure rule of three: `ceil(3 / (1 - p))` packets with no
+failure support the claim at 95% confidence. Late and undelivered packets both count as
+failures.
+
+When a scenario lists several seeds, a successful run also writes `traffic_summary.json`
+beside `manifest.json`. For every class and every numeric field it gives the mean, sample
+standard deviation, minimum, maximum and 95% confidence half-width (Student's t) over the
+seeds, and booleans become a pass fraction. With one seed the spread and interval are null.
+
 The three-seed good-channel fixture delivered every measured packet. URLLC
 deadline success was zero for its 1 ms application deadline. These UDP profiles
-use the framework's existing radio scheduling. Historical week-2 loss remains
-unexplained because its input configuration and layer counters are unavailable.
-Application delivery alone cannot establish radio-interface compliance.
+use the framework's existing radio scheduling. Application delivery alone cannot
+establish radio-interface compliance.
+
+Downlink delay in Simu5G is about four slots plus a fraction of a slot, and it is set
+by the carrier numerology. A 32 B packet to an unloaded UE took 4.4 ms at the default
+15 kHz spacing, 2.3 ms at 30 kHz and 1.1 ms at 60 kHz, so a 1 ms deadline cannot be
+met at any FR1 numerology. Set `carrier.numerology_index` (0 to 2, default 0) to
+choose the spacing. The resource block count becomes
+`bandwidth_hz / (180 kHz x 2^numerology_index)`, so `bandwidth_hz` must be a
+multiple of that block width.
+
+Run time grows with the number of UEs. Startup takes 3 s at 100 UEs, 6 s at 200 and
+21 s at 400, mostly INET computing routes. The event loop then takes about 25 ms of
+wall time per UE per simulated second. A 1,000-device run of 11 simulated seconds takes
+about 13.5 minutes, so raise `--timeout-s` above its 300 s default for large runs.
+`--seed-workers N` simulates N seeds of one run at the same time (default 1).
+
+Packets have `payload_bytes` bytes by default. Add a `size` object to a traffic group to
+draw each packet's size instead. `payload_bytes` is then the mean, and it must lie between
+the bounds.
+
+| `size.distribution` | Fields | Behavior |
+|---|---|---|
+| `uniform` | `min_bytes`, `max_bytes` | Each size is equally likely between the bounds, inclusive |
+| `normal` | `stddev_bytes`, `min_bytes`, `max_bytes` | Rounded normal around `payload_bytes`, clamped to the bounds. Clamping equals truncation when the bounds are several standard deviations away. |
+
+For example, the TR 38.838 XR frame size is `normal` with a standard deviation of 10.5% of
+the mean and bounds of 50% and 150% of it. Each flow draws sizes from its own random
+stream, so adding a `size` to one group does not change another group's results.
+
+By default groups claim UEs in list order, so `ue_count` alone decides membership and the
+groups must cover every UE. A group can instead name its UEs with `ue_ids`. Then every group
+must have it, a UE may appear in at most one group, and `ue_count` must equal the length of
+the list. UEs in no group send no traffic. The GUI's Traffic page writes `ue_ids` once you
+click a UE chip.
+
+Besides `periodic`, `poisson`, `uniform`, `beta` and `full_buffer`, three burst arrivals use INET's
+`UdpBasicBurst`. Each takes its own fields and rejects the others.
+
+| `arrival` | Required | Optional | Model |
+|---|---|---|---|
+| `frame` | `frame_rate_hz`, `frame_bytes` | `frame_size_stddev_ratio` (.105), `frame_size_min_ratio` (.5), `frame_size_max_ratio` (1.5), `jitter_stddev_s` (.002), `jitter_bound_s` (.004, 0 = off), `packet_spacing_s` | TR 38.838 XR and video frames. `payload_bytes` is the packet size. |
+| `on_off` | `on_mean_s`, `off_mean_s`, `interval_s` | `packet_process` (`periodic` or `poisson`) | Exponential talk and silence periods, e.g. voice. |
+| `file_session` | `file_bytes`, `reading_mean_s` | `packet_spacing_s` | TR 36.814 FTP model 2: a file, then an exponential reading time. |
+
+`PROFILES` holds the three basic classes and `PRESETS` the standards presets: XR, video, voice, FTP and
+the M.2412 eMBB full buffer. Sources, as far as the standards define them:
+
+| Class | Standard | Used here |
+|---|---|---|
+| mMTC | ITU-R M.2412 Table 5 d: 32 B layer 2 PDU, Poisson, 1 message per 2 hours per device | 32 B uplink Poisson; the 7200 s interval is scaled by 3600 to 2 s |
+| URLLC | ITU-R M.2410 section 4.10, TR 38.913 section 7.9: 32 B within 1 ms, success probability 1 - 10^-5 | 32 B, 1 ms deadline. No standard gives an arrival rate, so the 1 ms Poisson interval is an assumption |
+| eMBB | ITU-R M.2412: full buffer. TR 38.913 also allows FTP model 1/2/3 with 0.5 or 0.1 MB files | The `eMBB full buffer` and `FTP` presets follow it. The `eMBB` profile (1400 B every 20 ms) is a test workload, not a standard model |
+
+The FTP reading time is scaled down so a short run sees traffic. The
+GUI lists the presets under "Standards presets". Approximations: the jitter is a `beta` stand-in for a truncated
+Gaussian, a Gaussian frame size becomes a random packet count, and the FTP reading time starts when the file
+is sent, not when it has been delivered. The random start phase is capped just below the group's window.
+
+Known limitation: `num-rngs` equals the number of flows plus one, and OMNeT++ derives every stream's
+seed from it. Adding a group therefore changes the random draws of the groups before it.
 
 Set `direction` to `downlink`, `uplink` or `both`. With `both`, each UE carries one
 flow each way at the full rate, and results are listed separately.
@@ -260,7 +331,7 @@ omnidirectional sites and scheduled uplink.
 | `3gpp-mtc-beta-100`, `3gpp-mtc-uniform-100` | Same | Beta(3,4) over 10 s, uniform over 60 s | 100 devices for a shorter run, 100 B packets, one cell |
 | `seliem-2025-voip` | [Seliem et al.](https://arxiv.org/abs/2508.12785) | Simu5G, 1 UE, 50 resource blocks, 160 B every 20 ms | One flow each way at the same time instead of several flows per direction, 2 GHz carrier |
 
-The 1000-device run takes about five minutes, so raise the time limit:
+The 1000-device run took about 14 minutes on the development machine (WSL2, 16 cores), so raise the time limit:
 
 ```sh
 python3 -m netsim.cli --timeout-s 1800 run scenarios/papers/3gpp-mtc-beta-1000.json
